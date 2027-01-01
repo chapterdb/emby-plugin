@@ -1,0 +1,5 @@
+{
+  "name": "chapterdb-emby-ui-tests",
+  "private": true,
+  "devDependencies": { "playwright": "1.57.0" }
+}

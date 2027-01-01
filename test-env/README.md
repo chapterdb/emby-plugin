@@ -22,5 +22,6 @@ docker compose -p cdb-emby-test --profile compat down -v # clean up
 | `emby_api.py` | Minimal Emby REST client: startup wizard, libraries, items, scheduled tasks. |
 | `e2e.py` | The scenario checks: no key, invalid key, API down, allowance exhausted, throttling, exact fill, existing chapters preserved, review, recap skipped, no repeat lookups, re-apply after "Replace all metadata", media unchanged, restart. |
 | `lifecycle.py` | Install by copying the DLL, update by replacing it, uninstall. |
+| `ui/` | Playwright browser test of the plugin pages (key handling, Test connection, Review, Preview/Apply, Status, Restore) with screenshots: `cd ui && npm install && npx playwright install chromium && node uitest.js http://127.0.0.1:18096 shots` after `e2e.py` has run. Tested on Emby 4.8 and 4.10. |
 
 The test user and the test API key are synthetic and only valid against the mock.
