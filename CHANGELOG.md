@@ -15,7 +15,7 @@ First public release.
 - **History and undo.** The last 10 changes to each item are recorded and can be undone one at a time, newest first, including an approved replacement of your own edits and a restore. "Restore original" goes back to before the plugin's first change; for entries you edited and then approved a replacement of, it brings back your edits.
 - If ChapterDB doesn't report the allowance, pacing assumes the Free plan's 500 lookups a month instead of spending freely.
 - Recovery: after an exhausted allowance the plugin resumes as soon as ChapterDB reports allowance again (reset or upgrade). Writes, restores and undos are journaled before Emby's list changes; a write interrupted by a crash is detected on the next look at the item and redone or kept as Emby has it. Each lookup is journaled with the allowance count, so a crash neither repeats it nor forgets it was spent.
-- **Reproducible build.** The release DLL contains no local file paths, and building the tagged source with .NET SDK 8.0.426 gives the same file, byte for byte, as the published one (see CONTRIBUTING.md).
+- **Reproducible build.** The release DLL contains no local file paths, and building the tagged source with .NET SDK 8.0.426 on Windows gives the same file, byte for byte, as the published one. Linux and macOS builds differ only in five build-identity fields (see CONTRIBUTING.md).
 
 ## 0.1.0
 

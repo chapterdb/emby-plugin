@@ -38,7 +38,11 @@ Keep them focused, add or update tests, and add a line to `CHANGELOG.md` under *
 
 ## Releases
 
-Release builds are reproducible: the same commit built with .NET SDK 8.0.426 gives the same `ChapterDB.Emby.dll`, byte for byte, in any folder, on Windows or Linux, from a git clone or a source download (`Directory.Build.props` turns on deterministic builds and keeps local paths and git data out of the binaries). `global.json` selects the .NET 8 SDK even when a newer one is installed, and CI installs exactly 8.0.426. A different SDK version can produce a different (equally valid) DLL. Each release's `.sha256` files let anyone compare their own build with the published DLL:
+Release builds are reproducible. Built with .NET SDK 8.0.426 on Windows, the same commit gives the same `ChapterDB.Emby.dll`, byte for byte, in any folder, from a git clone or a source download (`Directory.Build.props` turns on deterministic builds and keeps local paths and git data out of the binaries). `global.json` selects the .NET 8 SDK even when a newer one is installed, and CI installs exactly 8.0.426.
+
+Builds on Linux or macOS, including CI's, have identical code and metadata, but five build-identity fields differ: the PE timestamp, the module version ID, the debug directory timestamp, and the debug file's ID and checksum. They are derived from the debug file, which records the operating system's path separators. A different SDK version can also produce a different (equally valid) DLL.
+
+Each release publishes the DLL that was tested, built on Windows, with `.sha256` files so anyone can compare their own build with it. When CI's draft release has a different DLL hash, replace its zip, DLL and `.sha256` files with the tested ones before publishing:
 
 ```
 git checkout v0.2.0
