@@ -161,6 +161,8 @@ namespace ChapterDB.Emby.UI
 
         public StatusItem LastRun { get; set; } = new StatusItem("Last sync", "Not run yet");
 
+        public LabelItem Upgrade { get; set; } = new LabelItem(string.Empty) { IsVisible = false };
+
         public LabelItem Totals { get; set; } = new LabelItem(string.Empty);
 
         public ButtonItem ScanButton { get; set; } = new ButtonItem("Sync now") { Icon = IconNames.sync, Data1 = "ScanNow" };
@@ -258,6 +260,10 @@ namespace ChapterDB.Emby.UI
                     + (run.IgnoredPacing ? " Run without daily pacing." : string.Empty)
                     + (run.StoppedReason != null ? " Stopped: " + run.StoppedReason : string.Empty);
             }
+
+            ui.Upgrade.IsVisible = run?.Upgrade != null;
+            ui.Upgrade.Text = run?.Upgrade?.Message ?? string.Empty;
+            ui.Upgrade.HyperLink = run?.Upgrade?.Url;
 
             var items = state.Items.Values;
             ui.Totals.Text = string.Format(CultureInfo.InvariantCulture,

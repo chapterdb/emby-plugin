@@ -289,8 +289,12 @@ namespace ChapterDB.Emby.Core.Sync
 
         public bool IgnoredPacing { get; set; }
 
+        /// <summary>The server's upgrade offer when this run stopped at the allowance (newer servers only).</summary>
+        public UpgradeOffer Upgrade { get; set; }
+
         public Dictionary<string, object> ToJson() => new Dictionary<string, object>
         {
+            ["upgrade"] = Upgrade?.ToJson(),
             ["cacheHits"] = CacheHits,
             ["budget"] = LookupBudget,
             ["budgetBy"] = BudgetLimitedBy,
@@ -346,6 +350,7 @@ namespace ChapterDB.Emby.Core.Sync
                 LookupBudget = JsonGet.Long(o, "budget") is long lb ? (int?)lb : null,
                 BudgetLimitedBy = JsonGet.Str(o, "budgetBy"),
                 IgnoredPacing = JsonGet.Bool(o, "ignoredPacing") ?? false,
+                Upgrade = JsonGet.Obj(o, "upgrade") is IDictionary<string, object> up ? UpgradeOffer.FromJson(up) : null,
             };
         }
 

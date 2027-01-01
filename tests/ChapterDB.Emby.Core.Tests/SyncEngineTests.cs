@@ -282,6 +282,30 @@ public sealed class SyncEngineTests : IDisposable
     }
 
     [Fact]
+    public async Task TheUpgradeOfferIsKeptForTheStatusTabAndLoggedOnce()
+    {
+        for (int i = 1; i <= 3; i++)
+        {
+            _lib.Add(i, tmdb: i);
+        }
+
+        var offer = new UpgradeOffer("ChapterDB monthly allowance used (500/500). Compare plans: https://chapterdb.net/membership", "https://chapterdb.net/membership");
+        _api.Throw = new ChapterDbAllowanceException("month", _now.AddDays(3), "Monthly API allowance used up", offer);
+        var log = new ListLog();
+        var s = await new SyncEngine(_lib, _api, _store, log, () => _now, path => "0123456789abcdef").RunAsync(Opts(), null, default);
+        Assert.Equal(offer, s.Upgrade);
+        Assert.Equal(offer, _store.Load().LastRun!.Upgrade);
+        Assert.Single(log.Lines, l => l.Contains("Compare plans", StringComparison.Ordinal));
+
+        _now = _now.AddDays(4);
+        _api.Throw = null;
+        _api.Responder = _ => Sets.Miss();
+        var next = await Engine().RunAsync(Opts(), null, default);
+        Assert.Null(next.Upgrade);
+        Assert.Null(_store.Load().LastRun!.Upgrade);
+    }
+
+    [Fact]
     public async Task ExhaustedAllowanceStopsTheRunAndPausesUntilReset()
     {
         for (int i = 1; i <= 5; i++)

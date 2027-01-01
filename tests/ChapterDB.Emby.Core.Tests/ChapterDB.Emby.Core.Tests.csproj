@@ -15,4 +15,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\ChapterDB.Emby.Core\ChapterDB.Emby.Core.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <None Include="site-plugins.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>

@@ -31,14 +31,18 @@ namespace ChapterDB.Emby.Core.Api
     /// <summary>The account's daily or monthly allowance is used up. Stops the run until it resets.</summary>
     public sealed class ChapterDbAllowanceException : ChapterDbException
     {
-        public ChapterDbAllowanceException(string scope, DateTimeOffset? resetsAt, string detail)
+        public ChapterDbAllowanceException(string scope, DateTimeOffset? resetsAt, string detail, UpgradeOffer upgrade = null)
             : base(Describe(scope, resetsAt, detail))
         {
             Scope = scope;
             ResetsAt = resetsAt;
+            Upgrade = upgrade;
         }
 
         public string Scope { get; }
+
+        /// <summary>The server's upgrade offer for this limit (newer servers only).</summary>
+        public UpgradeOffer Upgrade { get; }
 
         public DateTimeOffset? ResetsAt { get; }
 
@@ -360,7 +364,7 @@ namespace ChapterDB.Emby.Core.Api
                         var wait = RetryAfter(headers) ?? TimeSpan.FromSeconds(5);
                         if (AllowanceScopes.Contains(scope) || wait > TimeSpan.FromSeconds(60) || ++throttles >= 5)
                         {
-                            throw new ChapterDbAllowanceException(scope, ResetTime(headers, wait), JsonGet.Str(TryParse(body), "detail"));
+                            throw new ChapterDbAllowanceException(scope, ResetTime(headers, wait), JsonGet.Str(TryParse(body), "detail"), UpgradeOffers.Parse(body, _root));
                         }
 
                         await _delay(wait > TimeSpan.Zero ? wait : TimeSpan.FromSeconds(1), ct).ConfigureAwait(false);
