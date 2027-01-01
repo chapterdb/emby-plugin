@@ -547,4 +547,37 @@ public sealed class BudgetTests : IDisposable
         Assert.NotNull(record.Original);
         Assert.NotEmpty(record.History);
     }
+
+    [Fact]
+    public async Task ASecondSyncAndAdminActionsDontRunDuringASync()
+    {
+        for (int i = 1; i <= 3; i++)
+        {
+            _lib.Add(i, tmdb: i);
+        }
+
+        using var inLookup = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        Allowance(500, r =>
+        {
+            inLookup.Set();
+            release.Wait(TimeSpan.FromSeconds(30));
+            return Sets.Miss();
+        });
+        var first = Task.Run(() => Engine().RunAsync(Opts(), null, default));
+        Assert.True(inLookup.Wait(TimeSpan.FromSeconds(30)));
+
+        var second = await Engine().RunAsync(Opts(), null, default);
+        Assert.Contains("already running", second.StoppedReason);
+        var undo = Engine().Undo(1, force: true);
+        Assert.False(undo.Ok);
+        Assert.Contains("sync is running", undo.Message);
+        var restore = Engine().RestoreAll(force: true);
+        Assert.False(restore.Ok);
+
+        release.Set();
+        await first;
+        Assert.Equal(3, _api.Requests.Count); // the second sync sent nothing
+        Assert.Equal(3, _store.Load().Budget.UsedToday);
+    }
 }
