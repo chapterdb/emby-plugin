@@ -3,9 +3,11 @@
 Implements the two endpoints the plugin uses (GET /v1/keys/current, POST /v1/match) with the same
 status codes, headers and strict request validation as chapterdb.net, over synthetic fixtures.
 Control endpoints (no key needed, localhost only):
-  POST /__mock/mode   {"mode": "normal" | "exhausted" | "down" | "throttle-once"}
+  POST /__mock/mode   {"mode": "normal" | "exhausted" | "down" | "throttle-once" | "slow"}  (slow: 2 s per lookup)
   GET  /__mock/requests  every request body received, to verify what the plugin transmits
-  POST /__mock/reset
+  GET  /__mock/state     allowance used and limit (GET /v1/keys/current costs nothing, like chapterdb.net)
+  POST /__mock/quota  {"limit": 500, "used": 470}
+  POST /__mock/reset     (keeps the quota)
 Run inside the test compose network (see docker-compose.yml); only 127.0.0.1 is published on the host.
 """
 import json, re, sys, threading, time
@@ -71,6 +73,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/__mock/requests":
             return self.send(200, STATE["requests"])
+        if self.path == "/__mock/state":
+            return self.send(200, {"used": STATE["used"], "limit": STATE["limit"], "mode": STATE["mode"]})
         if self.path == "/v1/keys/current":
             if not self.auth():
                 return
@@ -89,10 +93,12 @@ class Handler(BaseHTTPRequestHandler):
         if mode == "down":
             self.send(503, {"detail": "Service unavailable"})
             return False
-        if mode == "exhausted":
+        if mode == "exhausted" or (self.path == "/v1/match" and STATE["used"] >= STATE["limit"]):
             self.send(429, {"detail": "Monthly API allowance used up; it resets on the 1st at 00:00 UTC"},
                       {**self.quota(), "X-RateLimit-Remaining": 0, "Retry-After": 3600, "X-RateLimit-Scope": "month"})
             return False
+        if mode == "slow" and self.path == "/v1/match":
+            time.sleep(2)
         if mode == "throttle-once":
             STATE["mode"] = "normal"
             self.send(429, {"detail": "Rate limit exceeded"}, {"Retry-After": 1, "X-RateLimit-Scope": "minute"})
@@ -104,6 +110,10 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/__mock/mode":
             STATE["mode"] = json.loads(raw)["mode"]
             return self.send(200, {"mode": STATE["mode"]})
+        if self.path == "/__mock/quota":
+            q = json.loads(raw)
+            STATE.update(limit=int(q.get("limit", STATE["limit"])), used=int(q.get("used", 0)))
+            return self.send(200, {"limit": STATE["limit"], "used": STATE["used"]})
         if self.path == "/__mock/reset":
             STATE.update(mode="normal", requests=[], used=0)
             return self.send(200, {"ok": True})
@@ -124,6 +134,14 @@ class Handler(BaseHTTPRequestHandler):
                 or not isinstance(body.get("duration_ms"), int) or body["duration_ms"] <= 0:
             return self.send(422, {"detail": f"validation error (extra={sorted(extra)})"})
 
+        tmdb = title.get("tmdb_id")
+        if isinstance(tmdb, int) and 980000 <= tmdb < 990000:
+            # The bulk library (bulk.py): 3 in 10 synthetic titles have chapters.
+            if tmdb % 10 >= 3:
+                return self.send(404, {"detail": "No chapters for this file"}, {**self.quota(), "X-ChapterDB-Match-Reason": "no_release"})
+            return self.send(200, {"match": "exact", "confidence": "exact", "content": "descriptive", "scale": 1.0, "target_compatibility": None,
+                                   "source_revision": 1, "source": {"id": tmdb}, "chapter_set": {"id": tmdb, "status": "verified"},
+                                   "chapters": [c("Start", 0), c("Middle", 10_000), c("End", 20_000)]}, self.quota())
         fx = next((f for f in FIXTURES if f["hash"] == body["file_hash"]), None)
         confidence = "exact"
         if fx is None and title and body.get("allow_approximate"):

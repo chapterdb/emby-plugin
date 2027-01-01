@@ -13,3 +13,7 @@ __pycache__/
 test-env/e2e-results-*.json
 test-env/lifecycle-results.txt
 dist/
+test-env/media-bulk/
+test-env/plugin-bulk/
+test-env/bulk-results-*.json
+test-env/crash-results*.txt

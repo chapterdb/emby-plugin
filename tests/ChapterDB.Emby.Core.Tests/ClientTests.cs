@@ -11,7 +11,7 @@ public class ClientTests
     private readonly List<TimeSpan> _waits = new();
 
     private ChapterDbClient Client(ScriptedHandler h, string key = "cdb_test_key", int minMs = 0)
-        => new(new HttpClient(h), "https://chapterdb.test", key, "0.1.0", TimeSpan.FromMilliseconds(minMs),
+        => new(new HttpClient(h), "https://chapterdb.test", key, "0.2.0", TimeSpan.FromMilliseconds(minMs),
             (d, _) => { _waits.Add(d); return Task.CompletedTask; }, () => new DateTimeOffset(2027, 1, 1, 0, 0, 0, TimeSpan.Zero));
 
     private static MatchRequest Req() => new()
@@ -37,7 +37,7 @@ public class ClientTests
         var (req, body) = h.Seen.Single();
         Assert.Equal("https://chapterdb.test/v1/match", req.RequestUri!.ToString());
         Assert.Equal("cdb_test_key", req.Headers.GetValues("X-API-Key").Single());
-        Assert.StartsWith("chapterdb-emby/0.1.0", req.Headers.UserAgent.ToString());
+        Assert.StartsWith("chapterdb-emby/0.2.0", req.Headers.UserAgent.ToString());
         Assert.Contains("match-confidence", req.Headers.GetValues("X-ChapterDB-Capabilities").Single());
         var parsed = (IDictionary<string, object>)JsonText.Parse(body!);
         Assert.Equal(new[] { "hash_algo", "file_hash", "duration_ms", "include_pending", "allow_approximate", "file_size", "title" }.OrderBy(x => x), parsed.Keys.OrderBy(x => x));

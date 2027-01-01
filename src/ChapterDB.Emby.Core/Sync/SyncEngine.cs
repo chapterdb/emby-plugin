@@ -409,9 +409,14 @@ namespace ChapterDB.Emby.Core.Sync
                     }
 
                     record.LastChecked = now;
+                    int writesBefore = summary.Applied + summary.Updated + summary.Restored;
                     try
                     {
                         Handle(video, record, c.Current, outcome, o, summary, now);
+                        if (summary.Applied + summary.Updated + summary.Restored != writesBefore)
+                        {
+                            _store.Journal(record); // with its schedule, so a crash doesn't repeat this lookup
+                        }
                     }
                     catch (Exception ex)
                     {

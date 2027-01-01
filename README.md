@@ -3,11 +3,12 @@
 Adds named chapters and Skip Intro / credits markers from [ChapterDB](https://chapterdb.net) to the movies and TV episodes in your Emby Server library.
 
 - **Safe by default.** Chapters are added only to items that have none. Existing chapters (from the disc, the file, or your own edits) are never replaced without your approval, and Emby's own intro detection is never overwritten. Chapters the plugin wrote itself are kept up to date when ChapterDB publishes a corrected version, unless someone has edited them since.
-- **Preview and restore.** Lower-confidence matches wait in a Review tab where you see exactly what would change. The plugin keeps the list an item had before it first changed it (and before any replacement you approve), so you can restore any item or everything.
-- **Light on your allowance.** Files that already have everything the plugin is set to add cost nothing. Each file is looked up once, misses back off over days, and large libraries are spread over several runs.
+- **Preview, history and undo.** Lower-confidence matches wait in a Review tab where you see exactly what would change. Every change is recorded in the item's history and the latest can be undone; **Restore original** puts back what the item had before the plugin first changed it, for one item or everything.
+- **Verified corrections.** When ChapterDB publishes a verified correction of a set the plugin applied, the plugin updates its own, unedited entries (you can turn this off). Unverified or approximate corrections, a different chapter set and anything you edited wait for your approval.
+- **Light on your allowance.** The plugin spreads lookups over your billing period instead of using a month's free allowance in one night, looks up new and unmatched files first, and never looks up files that already have everything it is set to add. Answers are saved, so duplicates and re-created items cost nothing.
 - **Private.** The plugin never uploads media. Each lookup sends the file's fingerprint, size, runtime and the TMDB/TVDB/IMDb/AniList IDs Emby has for it. See [PRIVACY.md](PRIVACY.md).
 
-> **Status: beta (0.1.0).** It works on the Emby versions listed below and is being prepared for the Emby plugin catalog. It isn't in the catalog yet.
+> **Status: public beta (0.2.0).** Install it manually from the Releases page (below). It is not in the official Emby plugin catalog yet and is not endorsed by Emby.
 
 ![Settings page](docs/images/01-settings.png)
 
@@ -47,7 +48,7 @@ Every setting is explained in [docs/configuration.md](docs/configuration.md).
 
 | | |
 | --- | --- |
-| **Working** | Named chapters; intro markers (Skip Intro); credits markers; exact matches applied automatically to empty items; lower-confidence matches and replacements held for review; preview, dismiss, restore one, restore all; automatic sync after library scans and daily; manual sync; per-library and movie/episode selection; allowance display and automatic pause when the allowance runs out; re-applying markers after "Replace all metadata" wipes them (no extra lookup). |
+| **Working** | Named chapters; intro markers (Skip Intro); credits markers; exact matches applied automatically to empty items; verified corrections of the plugin's own entries; lower-confidence matches, other corrections and replacements held for review; preview, dismiss, per-item history and undo, restore original (one or all); allowance pacing over the billing period, monthly budget, priorities for new and unmatched files, saved answers; automatic sync after library scans and daily; manual sync (paced, or without daily pacing after a warning); per-library and movie/episode selection; allowance display, pause when the allowance runs out and automatic resume after the reset; re-applying markers after "Replace all metadata" wipes them (no extra lookup). |
 | **Experimental** | Emby 4.11 beta (tested, but Emby may still change it). |
 | **Not supported by Emby** | Recap and preview segments (Emby has no marker type for them; they are skipped and counted). Locking chapters against Emby's "Replace all metadata" (Emby has no chapter lock; the plugin re-applies its own entries on the next sync instead). |
 | **Not included** | Submitting chapters to ChapterDB from Emby; chapter thumbnails (Emby generates those itself); telemetry (none). |
@@ -57,18 +58,23 @@ Whether Emby apps show a **Skip Intro** button depends on the Emby app and, for 
 
 ## Allowance and membership
 
-ChapterDB accounts have a monthly API allowance (free and paid tiers differ; see [chapterdb.net/account/usage](https://chapterdb.net/account/usage)). The plugin:
+The plugin is free and open source. Lookups use the hosted ChapterDB API, which is governed by your ChapterDB account's allowance (free and paid tiers differ; see [chapterdb.net/account/usage](https://chapterdb.net/account/usage)). The plugin has no special access and no exemption from those limits. It:
 
-- makes one lookup per file that is missing chapters or markers; files that already have every enabled kind cost nothing (turn off intro or credits markers if you only want chapters);
-- checks applied files again after 30 days and misses after 1, 3, 7, 14 and 30 days (or when ChapterDB says to);
-- stops at 500 lookups per run by default, so a big library is spread over several days;
-- stops and pauses until the reset date when the allowance runs out, and says so on the Status tab.
+- checks your remaining allowance before each sync with a request that doesn't count against it;
+- by default uses an even daily share of what's left until your allowance resets, so a large library is filled over the billing period instead of in one night (a small backlog, up to a fifth of what's left that day, is done at once);
+- looks up new and changed files first, then unmatched files that are due, then re-checks;
+- makes one lookup per file that is missing chapters or markers; files that already have every enabled kind cost nothing, and saved answers serve duplicate and re-created items;
+- checks applied files again after 60 days and misses after 1, 3, 7, 14 and 30 days (or when ChapterDB says to);
+- lets you set a monthly budget for this server and a reserve to leave unused;
+- pauses when the allowance runs out and resumes by itself as soon as ChapterDB reports allowance again.
+
+**Sync now without daily pacing** (Status tab) ignores today's share once, after a warning that says how much it can use. The reserve, the monthly budget and ChapterDB's limits still apply.
 
 Rough numbers are in [docs/how-it-works.md](docs/how-it-works.md#api-usage).
 
 ## Uninstall
 
-Before uninstalling, open **Status & restore** and press **Restore all** if you want the plugin's chapters removed: chapters it wrote are ordinary Emby chapters and stay otherwise. Then remove the plugin in **Dashboard → Plugins**. Uninstalling deletes the saved API key; the restore data stays in Emby's data folder (`data/chapterdb`) so a reinstall can still restore.
+Before uninstalling, open **Status & restore** and press **Restore all originals** if you want the plugin's chapters removed: chapters it wrote are ordinary Emby chapters and stay otherwise. Then remove the plugin in **Dashboard → Plugins**. Uninstalling deletes the saved API key; the restore data stays in Emby's data folder (`data/chapterdb`) so a reinstall can still restore.
 
 ## Build from source
 

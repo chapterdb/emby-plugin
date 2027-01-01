@@ -1,6 +1,6 @@
 """End-to-end scenarios against a running test Emby (docker-compose.yml) and the mock ChapterDB API.
 Usage: python -I e2e.py http://127.0.0.1:18096 config-4.10   -> prints a results table, exits 1 on failure."""
-import hashlib, json, os, sys, time, urllib.request
+import hashlib, json, os, subprocess, sys, time, urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from emby_api import Emby  # noqa: E402
@@ -59,6 +59,17 @@ def requests_count():
     return len(mock("/__mock/requests"))
 
 
+def lookups_count():
+    return sum(1 for r in mock("/__mock/requests") if r["path"] == "/v1/match")
+
+
+def clear_state():
+    for f in ("state.json", "state.json.bak", "state.json.journal"):
+        p = os.path.join(HERE, CONFIG, "data/chapterdb", f)
+        if os.path.exists(p):
+            os.remove(p)
+
+
 e = Emby(BASE)
 info = e.setup()
 check("server reachable", info, "Emby " + info["Version"])
@@ -67,14 +78,19 @@ e.wait_scan(7)
 plugins = e.call("GET", "/Plugins")
 check("plugin loaded", any(p["Name"] == "ChapterDB" for p in plugins), next((p["Name"] + " " + p["Version"] for p in plugins if p["Name"] == "ChapterDB"), "missing"))
 
+# The production service must be unreachable from the test servers.
+cname = {"config-4.10": "cdb-emby-test-410", "config-4.8": "cdb-emby-test-48", "config-4.9": "cdb-emby-test-49", "config-4.11": "cdb-emby-test-411"}[CONFIG]
+etc_hosts = subprocess.run(["docker", "exec", cname, "cat", "/etc/hosts"], capture_output=True, text=True).stdout.split("\n")
+pinned = {n: l.split()[0] for l in etc_hosts if l.strip() and not l.startswith("#") for n in l.split()[1:] if n.endswith("chapterdb.net")}
+check("production ChapterDB is blocked (its names resolve to 127.0.0.9)",
+      set(pinned) == {"chapterdb.net", "www.chapterdb.net", "api.chapterdb.net"} and set(pinned.values()) == {"127.0.0.9"}, str(pinned))
+
 before_media = media_digest()
 # Fresh state for a repeatable run.
-for f in ("state.json", "state.json.bak"):
-    p = os.path.join(HERE, CONFIG, "data/chapterdb", f)
-    if os.path.exists(p):
-        os.remove(p)
+clear_state()
 write("plugins/configurations/ChapterDB.json", json.dumps({"serverUrl": "http://mock:8000"}))
 mock("/__mock/reset", {})
+mock("/__mock/quota", {"limit": 1000, "used": 0})
 
 # 1. No key: nothing is sent.
 write("data/chapterdb/credentials.json", "{}")
@@ -103,20 +119,35 @@ mock("/__mock/reset", {})
 mock("/__mock/mode", {"mode": "exhausted"})
 e.run_task("ChapterDBSync")
 st = state()
-check("allowance exhausted: stops after one request", requests_count() == 1)
+check("allowance exhausted: stops after one request (the free allowance check)", requests_count() == 1 and lookups_count() == 0)
 check("allowance exhausted: paused until reset with a clear message", st.get("pausedUntil") and "monthly API allowance" in (st.get("pausedReason") or ""), (st.get("pausedReason") or "")[:120])
 e.run_task("ChapterDBSync")
-check("allowance exhausted: paused run sends nothing", requests_count() == 1)
+check("allowance exhausted: paused run makes no lookups", lookups_count() == 0, f"{requests_count()} allowance checks")
 check("allowance exhausted: library unchanged", chapters(e) == snap)
 
-# 5. Normal run.
-for f in ("state.json", "state.json.bak"):  # lift the pause as if the allowance had reset
-    os.remove(os.path.join(HERE, CONFIG, "data/chapterdb", f))
+# 4b. Pacing: 30 requests left, 20 days to the reset -> today's share is 2 of the 7 items, newest first.
+# Preview-only mode, so nothing is written and step 5 starts from the same library.
+clear_state()
+write("plugins/configurations/ChapterDB.json", json.dumps({"serverUrl": "http://mock:8000", "mode": "ReviewEverything"}))
 mock("/__mock/reset", {})
+mock("/__mock/quota", {"limit": 500, "used": 470})
+e.run_task("ChapterDBSync")
+st = state()
+check("pacing: only today's share is used", lookups_count() == 2 and "today's share" in (st["lastRun"].get("stopped") or ""),
+      f"{lookups_count()} lookups; {(st['lastRun'].get('stopped') or '')[:110]}")
+check("pacing: the allowance check itself is free", mock("/__mock/state")["used"] == 472)
+e.run_task("ChapterDBSync")
+check("pacing: a second run the same day makes no lookups", lookups_count() == 2)
+
+# 5. Normal run.
+write("plugins/configurations/ChapterDB.json", json.dumps({"serverUrl": "http://mock:8000"}))
+clear_state()  # as if the allowance had reset
+mock("/__mock/reset", {})
+mock("/__mock/quota", {"limit": 1000, "used": 0})
 mock("/__mock/mode", {"mode": "throttle-once"})  # a short 429 first: must be waited out, not fatal
 e.run_task("ChapterDBSync")
 ch = chapters(e)
-check("short rate limit is retried", requests_count() == 8, f"{requests_count()} requests (7 items + 1 retry)")
+check("short rate limit is retried", requests_count() == 9 and lookups_count() == 7, f"{requests_count()} requests (allowance check + 1 retry + 7 lookups)")
 check("exact match fills an empty movie", [c[0] for c in ch["Synthetic Alpha"]] == ["Cold Open", "The Plan", "The Heist", "Aftermath"])
 check("embedded chapters are preserved", ch["Synthetic Beta"][:2] == [("Disc Chapter One", "Chapter", 0), ("Disc Chapter Two", "Chapter", 60)]
       and [c for c in ch["Synthetic Beta"] if c[1] != "Chapter"] == [("Credits", "CreditsStart", 170)], str(ch["Synthetic Beta"]))
@@ -145,7 +176,7 @@ check("refresh wiped markers -> re-applied without a lookup", requests_count() =
 check("media files unchanged (read-only mount, byte-identical)", media_digest() == before_media)
 
 # 9. Restart: state survives, still no requests.
-os.system("docker restart " + {"config-4.10": "cdb-emby-test-410", "config-4.8": "cdb-emby-test-48", "config-4.9": "cdb-emby-test-49", "config-4.11": "cdb-emby-test-411"}[CONFIG] + " >/dev/null")
+subprocess.run(["docker", "restart", cname], capture_output=True, check=True)
 e = Emby(BASE)
 e.setup()
 time.sleep(5)

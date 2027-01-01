@@ -2,7 +2,8 @@
 # The media folder is mounted READ-ONLY, so no test can change a media file.
 #   docker compose -p cdb-emby-test up -d mock emby410       (stable)
 #   docker compose -p cdb-emby-test --profile compat up -d   (4.8, 4.9, 4.11 beta too)
-# Stop and delete everything:  docker compose -p cdb-emby-test --profile compat down -v
+#   docker compose -p cdb-emby-test --profile bulk up -d mock embybulk   (large synthetic library, bulk.py)
+# Stop and delete everything:  docker compose -p cdb-emby-test --profile compat --profile bulk down -v
 x-emby: &emby
   environment: { UID: "1000", GID: "1000", TZ: "UTC" }
   # Tests must never reach the real service: the production hostnames resolve to nowhere here.
@@ -43,3 +44,10 @@ services:
     container_name: cdb-emby-test-411
     ports: ["127.0.0.1:18099:8096"]
     volumes: ["./config-4.11:/config", "./media:/media:ro", "./plugin/ChapterDB.Emby.dll:/config/plugins/ChapterDB.Emby.dll:ro"]
+  embybulk:
+    <<: *emby
+    profiles: [bulk]
+    image: emby/embyserver:4.10.3.0
+    container_name: cdb-emby-test-bulk
+    ports: ["127.0.0.1:18101:8096"]
+    volumes: ["./config-bulk:/config", "./media-bulk:/media:ro", "./plugin-bulk/ChapterDB.Emby.dll:/config/plugins/ChapterDB.Emby.dll:ro"]
