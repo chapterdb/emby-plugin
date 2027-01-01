@@ -26,6 +26,9 @@ namespace ChapterDB.Emby.Tasks
                 return;
             }
 
+            // At most once a day, in the background: never delays or stops the sync.
+            plugin.Service.CheckForUpdateInBackground(TimeSpan.FromHours(24));
+
             if (string.IsNullOrEmpty(plugin.Service.Credentials.GetKey()))
             {
                 plugin.Logger.Info("No API key set; nothing to do. Add a key on the plugin page.");

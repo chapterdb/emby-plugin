@@ -29,6 +29,18 @@ namespace ChapterDB.Emby.UI
             "Adds named chapters, intro and credits markers to your movies and episodes from the community database at chapterdb.net.\n"
             + "Files are recognised by a fingerprint computed on this server. Your media, file names and folder paths never leave it.";
 
+        // Shown only when chapterdb.net lists a newer release (see ChapterDbService.Updates).
+        public CaptionItem UpdateCaption { get; set; } = new CaptionItem("Update available") { IsVisible = false };
+
+        public LabelItem UpdateNotes { get; set; } = new LabelItem(string.Empty) { IsVisible = false };
+
+        public LabelItem UpdateHow { get; set; } = new LabelItem(
+            "How to update: download the new ZIP from chapterdb.net (or GitHub), replace ChapterDB.Emby.dll in Emby's plugins folder, then restart Emby Server. Your settings and history are kept.")
+        {
+            HyperLink = UpdateIndex.DownloadPage,
+            IsVisible = false,
+        };
+
         public CaptionItem ConnectionCaption { get; set; } = new CaptionItem("1. Connect your ChapterDB account");
 
         [DisplayName("ChapterDB address")]
@@ -118,6 +130,12 @@ namespace ChapterDB.Emby.UI
         public LabelItem BudgetLabel { get; set; } = new LabelItem(
             "Each lookup uses one request of your ChapterDB account's allowance. Items that already have chapters, items not due for a re-check and files answered from the plugin's saved results cost nothing. "
             + "New and unmatched files are looked up first.");
+
+        // The last sync's upgrade offer from ChapterDB, when it stopped at the allowance (newer servers only).
+        public LabelItem UpgradeLabel { get; set; } = new LabelItem(string.Empty) { IsVisible = false };
+
+        // The server's plans (GET /v1/membership, no API key), or just the link until they're known.
+        public LabelItem PlansLabel { get; set; } = new LabelItem("Compare plans") { HyperLink = UpgradeOffers.PlansUrl };
 
         [DisplayName("Spread lookups over the billing period")]
         [Description("Recommended. Uses an even daily share of what's left until your allowance resets, so a large library never uses a month's allowance in one night. A small backlog (up to a fifth of what's left) is done at once.")]
@@ -240,6 +258,43 @@ namespace ChapterDB.Emby.UI
 
             ContentData = ui;
             ShowKeyStatus();
+            ShowUpgrade(ui, plugin.Service.State.Load().LastRun?.Upgrade);
+            ShowPlans(ui, plugin.Service.PlansInBackground(() => { ShowPlans(UI, plugin.Service.PlansInBackground()); RaiseUIViewInfoChanged(); }));
+            ShowUpdate(ui, plugin.Service.Updates.Saved().Update);
+            // Opening the page checks again when the last check is over an hour old. It runs in the background, so the
+            // page never waits; a result that arrives after the page was sent shows on the next visit.
+            plugin.Service.CheckForUpdateInBackground(TimeSpan.FromHours(1), () => { ShowUpdate(UI, plugin.Service.Updates.Saved().Update); RaiseUIViewInfoChanged(); });
+        }
+
+        private static readonly Version Current = typeof(SettingsView).Assembly.GetName().Version;
+
+        internal static void ShowUpdate(SettingsUI ui, UpdateInfo update)
+        {
+            bool show = UpdateIndex.IsNewer(update, Current);
+            ui.UpdateCaption.IsVisible = ui.UpdateNotes.IsVisible = ui.UpdateHow.IsVisible = show;
+            if (!show)
+            {
+                return;
+            }
+
+            ui.UpdateCaption.Caption = "Update available: ChapterDB " + update.Version + (update.Prerelease ? " (public beta)" : string.Empty)
+                + (update.Date != null ? ", " + update.Date : string.Empty);
+            ui.UpdateNotes.Text = "You have " + Current.ToString(3) + ". What's new: "
+                + (update.Notes.Count > 0 ? string.Join(" · ", update.Notes) : "see the release notes.");
+            ui.UpdateNotes.HyperLink = update.ReleaseUrl;
+        }
+
+        internal static void ShowUpgrade(SettingsUI ui, UpgradeOffer offer)
+        {
+            ui.UpgradeLabel.IsVisible = offer != null;
+            ui.UpgradeLabel.Text = offer?.Message ?? string.Empty;
+            ui.UpgradeLabel.HyperLink = offer?.Url;
+        }
+
+        internal static void ShowPlans(SettingsUI ui, List<MembershipPlan> plans)
+        {
+            string line = MembershipPlans.Describe(plans);
+            ui.PlansLabel.Text = line == null ? "Compare plans" : line + " (compare plans)";
         }
 
         private SettingsUI UI => (SettingsUI)ContentData;

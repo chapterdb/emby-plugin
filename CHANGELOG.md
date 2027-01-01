@@ -4,6 +4,12 @@ All notable changes to this plugin. Versions follow [Semantic Versioning](https:
 
 ## Unreleased
 
+## 0.2.1 (beta)
+
+- **Update notice.** The settings page says when a newer ChapterDB plugin is available: "Update available: ChapterDB x.y.z", what's new, and how to update (download the ZIP from chapterdb.net/integrations/downloads or GitHub, replace the DLL, restart Emby). The log says it once per new version. The plugin reads the public release list `https://chapterdb.net/downloads/plugins.json` with a plain GET (no API key, no identifiers) at most once a day at the start of a scheduled sync and when the settings page opens (at most once an hour), in the background. Offline or on any error nothing happens; old versions keep working.
+- **Upgrade offer when the allowance runs out.** When ChapterDB stops lookups because the allowance is used up, newer servers say which plan comes next. The plugin logs it once per sync and shows it on the settings page (allowance section) and the Status tab until a sync no longer hits the limit. The link is kept only when it points at chapterdb.net or your ChapterDB server. Older servers: nothing changes, and there are no extra requests.
+- The allowance section shows the server's plans on one line (API units a month per plan, from the public `GET /v1/membership`, no API key, cached for an hour) with a "Compare plans" link.
+
 ## 0.2.0 (beta)
 
 First public release.

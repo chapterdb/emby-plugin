@@ -269,6 +269,7 @@ namespace ChapterDB.Emby.Core.Sync
                     }
                     catch (ChapterDbAllowanceException ex)
                     {
+                        NoteUpgrade(summary, ex);
                         summary.StoppedReason = ex.Message;
                         state.PausedUntil = ex.ResetsAt ?? now.AddDays(1);
                         state.PausedReason = ex.Message;
@@ -393,6 +394,7 @@ namespace ChapterDB.Emby.Core.Sync
                         }
                         catch (ChapterDbAllowanceException ex)
                         {
+                            NoteUpgrade(summary, ex);
                             summary.StoppedReason = ex.Message;
                             state.PausedUntil = ex.ResetsAt ?? now.AddDays(1);
                             state.PausedReason = ex.Message;
@@ -488,6 +490,18 @@ namespace ChapterDB.Emby.Core.Sync
 
         private static string FileKey(LibraryVideo v)
             => (v.Path ?? string.Empty) + "|" + v.Size.ToString(CultureInfo.InvariantCulture) + "|" + v.DateModifiedTicks.ToString(CultureInfo.InvariantCulture);
+
+        /// <summary>The server's upgrade offer for the limit that stopped this run: kept for the Status tab and logged once.</summary>
+        private void NoteUpgrade(RunSummary summary, ChapterDbAllowanceException ex)
+        {
+            if (ex.Upgrade == null || summary.Upgrade != null)
+            {
+                return;
+            }
+
+            summary.Upgrade = ex.Upgrade;
+            _log?.Info("ChapterDB: " + ex.Upgrade.Message);
+        }
 
         private static void Defer(ItemRecord record, RunSummary summary, RunBudget budget)
         {
