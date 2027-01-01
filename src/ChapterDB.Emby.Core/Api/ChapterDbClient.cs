@@ -174,7 +174,6 @@ namespace ChapterDB.Emby.Core.Api
                 || host.EndsWith(".internal", StringComparison.Ordinal) || host.EndsWith(".home.arpa", StringComparison.Ordinal);
         }
 
-        /// <summary>GET /v1/keys/current: who the key belongs to and its scopes. Used by "Test connection".</summary>
         /// <summary>Reads the allowance from the rate headers of GET /v1/keys/current, which costs nothing.</summary>
         public async Task<UsageSnapshot> RefreshUsageAsync(CancellationToken ct)
         {
@@ -184,6 +183,7 @@ namespace ChapterDB.Emby.Core.Api
             return LastUsage;
         }
 
+        /// <summary>GET /v1/keys/current: who the key belongs to and its scopes. Used by "Test connection".</summary>
         public async Task<KeyInfo> CheckKeyAsync(CancellationToken ct)
         {
             RequireKey();

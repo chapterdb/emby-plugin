@@ -35,8 +35,8 @@ This plugin looks up the items in your library and adds:</p>
 </ul>
 <p>It's careful with your library. Chapters are only added to items that have none, and only exact matches are applied
 automatically. Anything less certain, and any replacement of existing chapters, waits for your approval in a Review tab
-with a preview of exactly what would change. Emby's own intro detection is never overwritten. Every change is recorded
-in the item's history and can be undone, and you can restore any item, or everything, to what it had before.</p>
+with a preview of exactly what would change. Emby's own intro detection is never overwritten. The last 10 changes to each
+item are kept in its history and can be undone one at a time, and you can restore any item, or everything, to what it had before.</p>
 <p>It's light on your ChapterDB allowance: it spreads lookups over your billing period, looks up new files first,
 and never looks up files that already have everything it adds.</p>
 <p>Lookups send only the file's OpenSubtitles hash, size and runtime, plus the TMDB/TVDB/IMDb/AniList IDs Emby has.
@@ -59,5 +59,5 @@ No file names, paths or media are sent, and there is no telemetry. Requires a fr
 - First catalog release.
 - Named chapters, intro and credits markers from ChapterDB; exact matches fill empty items, everything else waits for review with a preview.
 - Spreads lookups over the billing period and looks up new files first, so a free account isn't used up in one night.
-- Applies verified corrections to its own unedited entries (can be turned off); history and undo for every change; restore originals.
+- Applies verified corrections to its own unedited entries (can be turned off); history of the last 10 changes per item, undone one at a time; restore originals.
 - Tested on Emby Server 4.8.11, 4.9.1, 4.10.3 and 4.11 beta.

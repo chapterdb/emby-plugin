@@ -19,7 +19,7 @@ Open **Dashboard → ChapterDB**. The page has three tabs: **ChapterDB** (settin
 | Named chapters | On | Adds chapter names and positions. |
 | Intro markers (Skip Intro) | On | Adds intro start/end markers, only where the item has no intro markers. Emby's own intro detection is never overwritten. |
 | Credits markers | On | Adds a credits start marker, only where the item has none. |
-| Apply verified corrections automatically | On | When ChapterDB publishes a verified correction of a set the plugin applied, the plugin updates its own entries, if nobody edited them. Every change is in the item's history and can be undone. Off: corrections wait in **Review**. Unverified or approximate corrections, a different chapter set, and ChapterDB revisions of entries you edited always wait in **Review**. |
+| Apply verified corrections automatically | On | When ChapterDB publishes a verified correction of a set the plugin applied, the plugin updates its own entries, if nobody edited them. The item's last 10 changes are in its history and can be undone one at a time, newest first. Off: corrections wait in **Review**. Unverified or approximate corrections, a different chapter set, and ChapterDB revisions of entries you edited always wait in **Review**. |
 | Movies / TV episodes | On / On | Which kinds of items to look up. |
 | Libraries | all | Limit the plugin to some movie/TV libraries. Empty means all. |
 | Sync after each library scan | On | Queues a sync after Emby finishes a library scan so new items get chapters soon. A daily sync runs at 03:30 regardless. To change how often the plugin syncs, edit the triggers in Dashboard → Scheduled Tasks → ChapterDB. More frequent syncs don't use more allowance than the settings in section 4 allow. |

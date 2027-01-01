@@ -12,7 +12,7 @@ We've built an Emby plugin for [ChapterDB](https://chapterdb.net), a community d
 
 - Adds named chapters, intro markers (Skip Intro) and credits markers to movies and episodes.
 - Only fills items that have nothing, and only exact matches are applied automatically. Lower-confidence matches and replacements wait in a Review tab with a preview.
-- Never overwrites Emby's own intro detection or chapters from your files. Every change is recorded in the item's history and can be undone, and you can restore any item or everything to what it had before.
+- Never overwrites Emby's own intro detection or chapters from your files. The last 10 changes to each item are kept in its history and can be undone one at a time, and you can restore any item or everything to what it had before.
 - Applies verified ChapterDB corrections to its own entries if nobody edited them (you can turn this off); anything uncertain waits for you.
 - Spreads lookups over your ChapterDB billing period and looks up new files first, so a big library doesn't use a free account's monthly allowance in one night.
 - Sends only the file's OpenSubtitles hash, size, runtime and provider IDs. No file names, no media, no telemetry.

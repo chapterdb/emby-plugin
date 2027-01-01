@@ -36,10 +36,13 @@ namespace ChapterDB.Emby.Core.Sync
         /// <summary>The groups this change wrote or removed.</summary>
         public List<string> Groups { get; set; } = new List<string>();
 
+        /// <summary>Digest per changed group of what the item had right after this change, so undo can tell whether it was edited since.</summary>
+        public Dictionary<string, string> AfterDigests { get; set; } = new Dictionary<string, string>();
+
         /// <summary>Set once the change has been undone.</summary>
         public bool Reverted { get; set; }
 
-        /// <summary>True for entries that wrote ChapterDB data (these can be undone).</summary>
+        /// <summary>True for entries that wrote ChapterDB data.</summary>
         public bool IsWrite => Action == "Added" || Action == "Corrected" || Action == "Approved" || Action == "Re-applied";
 
         public Dictionary<string, object> ToJson()
@@ -57,6 +60,7 @@ namespace ChapterDB.Emby.Core.Sync
                 ["revBefore"] = RevisionBefore,
                 ["groups"] = Groups.Select(g => (object)g).ToList(),
                 ["reverted"] = Reverted,
+                ["after"] = AfterDigests.ToDictionary(k => k.Key, k => (object)k.Value),
             };
             if (AppliedBefore != null)
             {
@@ -89,6 +93,18 @@ namespace ChapterDB.Emby.Core.Sync
                     if (kv.Value is string s)
                     {
                         h.OwnedBefore[kv.Key] = s;
+                    }
+                }
+            }
+
+            var after = JsonGet.Obj(o, "after");
+            if (after != null)
+            {
+                foreach (var kv in after)
+                {
+                    if (kv.Value is string s)
+                    {
+                        h.AfterDigests[kv.Key] = s;
                     }
                 }
             }
@@ -222,6 +238,9 @@ namespace ChapterDB.Emby.Core.Sync
 
     public static class Pacing
     {
+        /// <summary>What pacing assumes when ChapterDB reports no allowance: the Free plan's monthly lookups.</summary>
+        public const int UnknownAllowance = 500;
+
         /// <summary>
         /// Works out how many lookups this run may make. The account's remaining allowance (as ChapterDB last
         /// reported it) minus the reserve, capped by this server's own monthly budget, and, when spreading is on,
@@ -277,8 +296,10 @@ namespace ChapterDB.Emby.Core.Sync
 
             if (available == null)
             {
-                budget.Lookups = null; // allowance unknown: the per-run cap and ChapterDB's 429s still apply
-                return budget;
+                // ChapterDB didn't report the allowance (or the report is stale): pace as if on the smallest plan
+                // rather than spend freely. ChapterDB's own limits still apply on top.
+                available = UnknownAllowance - b.UsedThisWindow;
+                limitedBy = "an assumed allowance of " + UnknownAllowance + " lookups a month (ChapterDB didn't report yours)";
             }
 
             if (available <= 0)

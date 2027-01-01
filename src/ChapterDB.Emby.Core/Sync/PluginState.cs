@@ -83,6 +83,27 @@ namespace ChapterDB.Emby.Core.Sync
             }
         }
 
+        /// <summary>
+        /// Set while a chapter write is in flight: the record as it was before, and what the changed groups should
+        /// hold after. If the process dies between journaling and Emby's save, the next look at the item compares
+        /// Emby's list with <see cref="PendingAfter"/> and, if the save never happened, goes back to this.
+        /// </summary>
+        public ItemRecord PendingBefore { get; set; }
+
+        public Dictionary<string, string> PendingAfter { get; set; }
+
+        /// <summary>Copies every stored field from <paramref name="other"/> (used to undo an interrupted write).</summary>
+        public void CopyFrom(ItemRecord other)
+        {
+            foreach (var p in typeof(ItemRecord).GetProperties())
+            {
+                if (p.CanRead && p.CanWrite && p.GetIndexParameters().Length == 0)
+                {
+                    p.SetValue(this, p.GetValue(other));
+                }
+            }
+        }
+
         public Dictionary<string, object> ToJson()
         {
             var m = new Dictionary<string, object>
@@ -124,6 +145,15 @@ namespace ChapterDB.Emby.Core.Sync
                 m["history"] = History.Select(h => (object)h.ToJson()).ToList();
             }
 
+            if (PendingBefore != null)
+            {
+                m["pending"] = new Dictionary<string, object>
+                {
+                    ["before"] = PendingBefore.ToJson(),
+                    ["after"] = (PendingAfter ?? new Dictionary<string, string>()).ToDictionary(k => k.Key, k => (object)k.Value),
+                };
+            }
+
             return m;
         }
 
@@ -161,6 +191,14 @@ namespace ChapterDB.Emby.Core.Sync
                         r.Owned[kv.Key] = s;
                     }
                 }
+            }
+
+            var pending = JsonGet.Obj(o, "pending");
+            if (pending != null && JsonGet.Obj(pending, "before") is IDictionary<string, object> pb)
+            {
+                r.PendingBefore = FromJson(pb);
+                r.PendingAfter = (JsonGet.Obj(pending, "after") ?? new Dictionary<string, object>())
+                    .Where(kv => kv.Value is string).ToDictionary(kv => kv.Key, kv => (string)kv.Value);
             }
 
             var original = JsonGet.Arr(o, "original");
@@ -470,7 +508,7 @@ namespace ChapterDB.Emby.Core.Sync
         /// Appends an item record about to be applied. Records in the journal are newer than the state
         /// file (a full save empties the journal), so loading replays them over the saved state.
         /// </summary>
-        public void Journal(ItemRecord record)
+        public void Journal(ItemRecord record, BudgetState budget = null)
         {
             lock (_lock)
             {
@@ -483,7 +521,13 @@ namespace ChapterDB.Emby.Core.Sync
                 using (var f = new FileStream(JournalPath, FileMode.Append, FileAccess.Write, FileShare.Read))
                 using (var w = new StreamWriter(f))
                 {
-                    w.WriteLine(JsonText.Write(record.ToJson()));
+                    var line = record.ToJson();
+                    if (budget != null)
+                    {
+                        line["_budget"] = budget.ToJson();
+                    }
+
+                    w.WriteLine(JsonText.Write(line));
                     w.Flush();
                     f.Flush(true);
                 }
@@ -501,10 +545,16 @@ namespace ChapterDB.Emby.Core.Sync
             {
                 try
                 {
-                    var r = ItemRecord.FromJson(JsonText.Parse(line));
+                    var parsed = JsonText.Parse(line);
+                    var r = ItemRecord.FromJson(parsed);
                     if (r != null && r.Id != 0)
                     {
                         state.Items[r.Id] = r; // journaled records are newer than the state file
+                    }
+
+                    if (JsonGet.Obj(parsed, "_budget") is IDictionary<string, object> b)
+                    {
+                        state.Budget = BudgetState.FromJson(b); // lookups spent since the last save
                     }
                 }
                 catch (FormatException)

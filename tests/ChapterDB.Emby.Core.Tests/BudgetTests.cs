@@ -281,6 +281,40 @@ public sealed class BudgetTests : IDisposable
         Assert.Empty(_lib.Chapters[1]);
     }
 
+    [Fact]
+    public async Task RestoreOriginalCanBeUndoneAndTheItemIsKeptUpToDateAgain()
+    {
+        var o = Opts(x => x.SpreadEvenly = false);
+        var engine = await AppliedItem(o);
+        Assert.True(engine.Restore(1, force: false).Ok);
+        Assert.Empty(_lib.Chapters[1]);
+
+        Assert.True(engine.Undo(1, force: false).Ok);
+        Assert.Equal("The Heist", _lib.Chapters[1][1].Name);
+        var rec = _store.Load().Items[1];
+        Assert.Equal(ItemStatus.Applied, rec.Status);
+        Assert.Null(rec.DismissedKey);
+        Assert.NotNull(rec.Original);
+
+        Allowance(500, _ => Sets.Found(Revised()));
+        var s = await engine.RunAsync(o, null, default);
+        Assert.Equal(1, s.Updated); // its own entries again, so a verified correction applies
+        Assert.True(engine.Restore(1, force: false).Ok);
+        Assert.Empty(_lib.Chapters[1]); // restore original still goes back to before the first write
+    }
+
+    [Fact]
+    public async Task UndoLeavesEntriesEditedSinceAloneUnlessForced()
+    {
+        var o = Opts(x => x.SpreadEvenly = false);
+        var engine = await AppliedItem(o);
+        _lib.Chapters[1][0].Name = "Mine";
+        Assert.False(engine.Undo(1, force: false).Ok);
+        Assert.Equal("Mine", _lib.Chapters[1][0].Name);
+        Assert.True(engine.Undo(1, force: true).Ok);
+        Assert.Empty(_lib.Chapters[1]);
+    }
+
     [Theory]
     [InlineData("pending", "exact", true, "isn't verified or exact")]
     [InlineData("verified", "high_confidence", true, "isn't verified or exact")]
@@ -394,5 +428,101 @@ public sealed class BudgetTests : IDisposable
         Assert.Equal(ItemRecord.MaxHistory, history.Count);
         Assert.Equal(14, history[^1].Revision);
         Assert.Empty(_store.Load().Items[1].Original!); // the pre-plugin list is never trimmed
+    }
+
+    [Fact]
+    public async Task UnknownAllowanceIsPacedAsIfOnTheFreePlan()
+    {
+        for (int i = 1; i <= 2000; i++)
+        {
+            _lib.Add(i, tmdb: i);
+        }
+
+        _api.LastUsage = null; // ChapterDB sent no rate headers
+        _api.Responder = _ => Sets.Miss();
+        var s = await Engine().RunAsync(Opts(), null, default);
+
+        Assert.Equal(17, _api.Requests.Count); // 500 over the 31 days to the month's end, not the 500 per-run cap
+        Assert.Contains("today's share", s.BudgetLimitedBy);
+    }
+
+    /// <summary>Copies the state files as they are on disk, as if the process died at this moment.</summary>
+    private string Snapshot()
+    {
+        var crash = Path.Combine(_dir, "crash-" + Guid.NewGuid().ToString("n"));
+        Directory.CreateDirectory(crash);
+        foreach (var f in Directory.GetFiles(_dir))
+        {
+            File.Copy(f, Path.Combine(crash, Path.GetFileName(f)));
+        }
+
+        return Path.Combine(crash, "state.json");
+    }
+
+    [Fact]
+    public async Task LookupsSpentBeforeACrashAreStillCounted()
+    {
+        for (int i = 1; i <= 2000; i++)
+        {
+            _lib.Add(i, tmdb: i);
+        }
+
+        string? crashed = null;
+        Allowance(500, r =>
+        {
+            if (_api.Requests.Count == 6)
+            {
+                crashed = Snapshot(); // dies during the 6th lookup: 5 were answered and handled
+            }
+
+            return Sets.Miss();
+        });
+        await Engine().RunAsync(Opts(), null, default);
+
+        var after = new StateStore(crashed!).Load();
+        Assert.True(after.Budget.UsedToday >= 5);
+        Assert.Equal(5, after.Items.Values.Count(r => r.LastChecked != null)); // and those items aren't looked up again
+    }
+
+    [Fact]
+    public async Task WriteInterruptedBeforeEmbySavedIsRedoneOnTheNextRun()
+    {
+        _lib.Add(1);
+        _api.Responder = _ => Sets.Found(Sets.Named());
+        string? crashed = null;
+        _lib.OnSave = _ => crashed ??= Snapshot(); // journaled, then the process dies before Emby saves
+        await Engine().RunAsync(Opts(), null, default);
+        _lib.OnSave = null;
+        _lib.Chapters[1] = new List<ChapterEntry>(); // Emby never got the write
+
+        var store = new StateStore(crashed!);
+        Assert.NotNull(store.Load().Items[1].PendingBefore);
+        var s = await new SyncEngine(_lib, _api, store, new ListLog(), () => _now, path => "hash-" + path).RunAsync(Opts(), null, default);
+
+        Assert.Equal(1, s.Applied);
+        Assert.Equal(3, _lib.Chapters[1].Count);
+        var record = store.Load().Items[1];
+        Assert.Null(record.PendingBefore);
+        Assert.Single(record.History);
+    }
+
+    [Fact]
+    public async Task WriteInterruptedAfterEmbySavedIsKept()
+    {
+        _lib.Add(1);
+        _api.Responder = _ => Sets.Found(Sets.Named());
+        string? crashed = null;
+        _lib.OnSave = _ => crashed ??= Snapshot();
+        await Engine().RunAsync(Opts(), null, default); // Emby saved; the state file was never updated
+        _lib.OnSave = null;
+
+        var store = new StateStore(crashed!);
+        var s = await new SyncEngine(_lib, _api, store, new ListLog(), () => _now, path => "hash-" + path).RunAsync(Opts(), null, default);
+
+        Assert.Equal(0, s.Applied + s.Updated);
+        var record = store.Load().Items[1];
+        Assert.Null(record.PendingBefore);
+        Assert.Equal(ItemStatus.Applied, record.Status);
+        Assert.NotEmpty(record.Owned);
     }
 }

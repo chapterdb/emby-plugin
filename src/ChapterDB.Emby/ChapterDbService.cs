@@ -50,22 +50,21 @@ namespace ChapterDB.Emby
         public SyncEngine CreateEngine(IMatchApi api = null)
             => new SyncEngine(Library, api ?? CreateClient(), State, new Log(_logger));
 
-        /// <summary>Set by "Sync now without daily pacing"; the next run of the sync task uses it once.</summary>
-        public bool NextRunIgnoresPacing { get; set; }
+        // Set by "Sync now without daily pacing". Only the run it queues uses it: it expires after two minutes, so a
+        // request that didn't start a run can't make a later scheduled sync skip its pacing.
+        private DateTimeOffset? _unpacedRequested;
+
+        public void RequestUnpacedRun() => _unpacedRequested = DateTimeOffset.UtcNow;
 
         public async Task<RunSummary> RunAsync(IProgress<double> progress, CancellationToken ct, long[] onlyIds = null)
         {
             var settings = Settings.Get();
             var client = CreateClient();
-            bool ignorePacing = NextRunIgnoresPacing;
-            NextRunIgnoresPacing = false;
-            var summary = await CreateEngine(client).RunAsync(settings.ToSyncOptions(), progress, ct, onlyIds, ignorePacing).ConfigureAwait(false);
-            if (client.RequestsSent > 0)
-            {
-                var st = State.Load();
-                st.LifetimeRequests += client.RequestsSent;
-                State.Save(st);
-            }
+            bool ignorePacing = _unpacedRequested is DateTimeOffset at && DateTimeOffset.UtcNow - at < TimeSpan.FromMinutes(2);
+            _unpacedRequested = null;
+            var engine = CreateEngine(client);
+            var summary = await engine.RunAsync(settings.ToSyncOptions(), progress, ct, onlyIds, ignorePacing).ConfigureAwait(false);
+            engine.AddLifetimeRequests(client.RequestsSent); // under the engine's lock, so an admin action can't be overwritten
 
             return summary;
         }

@@ -196,6 +196,7 @@ namespace ChapterDB.Emby.Core.Sync
                     try
                     {
                         current = _library.GetChapters(video.Id) ?? new List<ChapterEntry>();
+                        Settle(record, current);
                     }
                     catch (Exception ex)
                     {
@@ -413,9 +414,11 @@ namespace ChapterDB.Emby.Core.Sync
                     try
                     {
                         Handle(video, record, c.Current, outcome, o, summary, now);
-                        if (summary.Applied + summary.Updated + summary.Restored != writesBefore)
+                        if (fresh || summary.Applied + summary.Updated + summary.Restored != writesBefore)
                         {
-                            _store.Journal(record); // with its schedule, so a crash doesn't repeat this lookup
+                            // With its schedule and the lookup count, so a crash doesn't repeat this lookup or
+                            // forget it was spent.
+                            _store.Journal(record, fresh ? state.Budget : null);
                         }
                     }
                     catch (Exception ex)
@@ -669,7 +672,7 @@ namespace ChapterDB.Emby.Core.Sync
                 // ChapterDB withdrew what the plugin applied and nobody edited it since: put back what was there.
                 var restored = ChapterPlanner.RestoreGroups(current, record.Original, ownedNow);
                 var entry = Snapshot(record, current, "Withdrawn", ownedNow, "ChapterDB withdrew the set; previous entries restored");
-                if (!Commit(record, () => _library.SaveChapters(video.Id, restored), entry, () =>
+                if (!Commit(record, video.Id, restored, entry, () =>
                 {
                     foreach (var g in ownedNow)
                     {
@@ -717,13 +720,23 @@ namespace ChapterDB.Emby.Core.Sync
             var entry = Snapshot(record, current, action, changed.Select(c => c.Group).ToList(), plan.Summary());
             entry.SetId = result.ChapterSetId;
             entry.Revision = result.SourceRevision;
-            return Commit(record, () => _library.SaveChapters(video.Id, merged), entry, () =>
+            return Commit(record, video.Id, merged, entry, () =>
             {
                 if (record.Original == null)
                 {
                     // The item's list before the plugin's first write: "Restore original" always goes back to this.
                     // Later changes are undone step by step from the history.
                     record.Original = current.Select(e => e.Clone()).ToList();
+                }
+                else
+                {
+                    // An approved replacement of entries the plugin didn't write (someone's edits since): those
+                    // groups' originals become what was replaced, so restore brings the edits back, not older ones.
+                    var replaced = changed.Where(ch => ch.Before == GroupState.Foreign).Select(ch => ch.Group).ToList();
+                    if (replaced.Count > 0)
+                    {
+                        record.Original = ChapterPlanner.RestoreGroups(record.Original, current, replaced);
+                    }
                 }
 
                 foreach (var c in changed)
@@ -756,22 +769,57 @@ namespace ChapterDB.Emby.Core.Sync
         };
 
         /// <summary>
+        /// Finishes a write that a crash interrupted: if Emby's list holds what the write was to leave, it went
+        /// through; otherwise Emby never saved it, so the record goes back to how it was and the item is handled
+        /// again as if the write never started.
+        /// </summary>
+        internal static void Settle(ItemRecord record, IList<ChapterEntry> current)
+        {
+            if (record?.PendingBefore == null || current == null)
+            {
+                return;
+            }
+
+            bool saved = (record.PendingAfter ?? new Dictionary<string, string>())
+                .All(kv => kv.Value == Digest.Of(current.Where(e => Group.Of(e.MarkerType) == kv.Key)));
+            var before = record.PendingBefore;
+            record.PendingBefore = null;
+            record.PendingAfter = null;
+            if (!saved)
+            {
+                record.CopyFrom(before);
+            }
+        }
+
+        /// <summary>
         /// Applies <paramref name="change"/> to the record, journals it (with its history entry) and only then changes
         /// Emby's list, so a crash in between can't leave a changed item without its backup. If Emby refuses the
         /// save, the record goes back to what it was and that is journaled too.
         /// </summary>
-        private bool Commit(ItemRecord record, Action save, HistoryEntry entry, Action change)
+        private bool Commit(ItemRecord record, long id, List<ChapterEntry> after, HistoryEntry entry, Action change)
         {
+            Action save = () => _library.SaveChapters(id, after);
+            foreach (var g in entry.Groups)
+            {
+                entry.AfterDigests[g] = Digest.Of(after.Where(e => Group.Of(e.MarkerType) == g));
+            }
+
             var before = ItemRecord.FromJson(JsonText.Parse(JsonText.Write(record.ToJson())));
             change();
             record.AddHistory(entry);
             try
             {
+                record.PendingBefore = before;
+                record.PendingAfter = new Dictionary<string, string>(entry.AfterDigests);
                 _store.Journal(record);
                 save();
+                record.PendingBefore = null; // saved: a crash from here on finds Emby's list matching, so nothing to settle
+                record.PendingAfter = null;
             }
             catch (Exception ex)
             {
+                record.PendingBefore = null;
+                record.PendingAfter = null;
                 record.Owned = before.Owned;
                 record.Original = before.Original;
                 record.AppliedResult = before.AppliedResult;
@@ -860,6 +908,7 @@ namespace ChapterDB.Emby.Core.Sync
                 }
 
                 var current = _library.GetChapters(id) ?? new List<ChapterEntry>();
+                Settle(record, current);
                 var plan = ReviewPlan(current, record, record.Suggestion, video.RunTimeTicks, o);
                 if (!plan.HasEffect)
                 {
@@ -929,15 +978,16 @@ namespace ChapterDB.Emby.Core.Sync
 
         private ActionResult RestoreOne(ItemRecord record, bool force)
         {
-            if (record.Owned.Count == 0 || record.Original == null)
-            {
-                return Result(false, "The plugin hasn't changed this item.");
-            }
-
             var current = _library.GetChapters(record.Id);
             if (current == null)
             {
                 return Result(false, "The item is no longer in the library.");
+            }
+
+            Settle(record, current);
+            if (record.Owned.Count == 0 || record.Original == null)
+            {
+                return Result(false, "The plugin hasn't changed this item.");
             }
 
             var groups = record.Owned.Keys.Where(g => force || ChapterPlanner.StateOf(g, current, record) == GroupState.Owned).ToList();
@@ -948,7 +998,7 @@ namespace ChapterDB.Emby.Core.Sync
 
             var restored = ChapterPlanner.RestoreGroups(current, record.Original, groups);
             var entry = Snapshot(record, current, "Restored", groups, "Original " + string.Join(" and ", groups.Select(Group.Label)) + " put back");
-            bool ok = Commit(record, () => _library.SaveChapters(record.Id, restored), entry, () =>
+            bool ok = Commit(record, record.Id, restored, entry, () =>
             {
                 foreach (var g in groups)
                 {
@@ -960,8 +1010,7 @@ namespace ChapterDB.Emby.Core.Sync
                     // Don't re-apply the same set on the next scan: the administrator chose to remove it.
                     record.DismissedKey = record.ChapterSetId + ":" + record.Revision;
                     record.AppliedResult = null;
-                    record.Original = null;
-                    record.Status = ItemStatus.Restored;
+                    record.Status = ItemStatus.Restored; // Original stays: it is still the pre-plugin list, and undo may need it
                 }
 
                 record.Message = "Restored the original " + string.Join(" and ", groups.Select(Group.Label)) + ".";
@@ -983,26 +1032,30 @@ namespace ChapterDB.Emby.Core.Sync
                     return Result(false, "The plugin hasn't changed this item.");
                 }
 
-                var last = record.History.LastOrDefault(h => !h.Reverted && h.Action != "Undone");
-                if (last == null || !last.IsWrite)
-                {
-                    return Result(false, last == null ? "Nothing to undo." : "The last change was a restore; use Restore original or wait for the next sync.");
-                }
-
                 var current = _library.GetChapters(id);
                 if (current == null)
                 {
                     return Result(false, "The item is no longer in the library.");
                 }
 
-                if (!force && last.Groups.Any(g => ChapterPlanner.StateOf(g, current, record) == GroupState.Foreign))
+                Settle(record, current);
+                var last = record.History.LastOrDefault(h => !h.Reverted && h.Action != "Undone");
+                if (last == null)
                 {
-                    return Result(false, "Changed since the plugin wrote to it; left as is (use a forced undo to go back anyway).");
+                    return Result(false, "Nothing to undo.");
+                }
+
+                bool changedSince = last.Groups.Any(g => last.AfterDigests.TryGetValue(g, out var d)
+                    ? d != Digest.Of(current.Where(e => Group.Of(e.MarkerType) == g))
+                    : ChapterPlanner.StateOf(g, current, record) == GroupState.Foreign);
+                if (!force && changedSince)
+                {
+                    return Result(false, "Changed since the plugin's last change; left as is (use a forced undo to go back anyway).");
                 }
 
                 var back = ChapterPlanner.RestoreGroups(current, last.Before, last.Groups);
                 var entry = Snapshot(record, current, "Undone", last.Groups, "Undid: " + last.Action + " " + last.Summary);
-                bool ok = Commit(record, () => _library.SaveChapters(id, back), entry, () =>
+                bool ok = Commit(record, id, back, entry, () =>
                 {
                     last.Reverted = true;
                     foreach (var g in last.Groups)
@@ -1017,8 +1070,9 @@ namespace ChapterDB.Emby.Core.Sync
                         }
                     }
 
-                    // Don't apply the undone revision again on the next scan; a newer one is offered normally.
-                    record.DismissedKey = last.SetId + ":" + last.Revision;
+                    // Undoing a write: don't apply that revision again on the next scan (a newer one is offered normally).
+                    // Undoing a restore or withdrawal: the plugin's entries are back, so it may keep them up to date again.
+                    record.DismissedKey = last.IsWrite ? last.SetId + ":" + last.Revision : null;
                     record.AppliedResult = last.AppliedBefore;
                     record.ChapterSetId = last.SetIdBefore;
                     record.Revision = last.RevisionBefore;
@@ -1026,7 +1080,6 @@ namespace ChapterDB.Emby.Core.Sync
                     if (record.Owned.Count == 0)
                     {
                         record.AppliedResult = null;
-                        record.Original = null;
                         record.Status = ItemStatus.Restored;
                     }
                     else
@@ -1034,7 +1087,7 @@ namespace ChapterDB.Emby.Core.Sync
                         record.Status = ItemStatus.Applied;
                     }
 
-                    record.Message = "Undid the " + last.Action.ToLowerInvariant() + " change of " + last.At.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + ".";
+                    record.Message = "Undid the change of " + last.At.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) + " UTC (" + last.Action.ToLowerInvariant() + ").";
                 });
                 return Result(ok, record.Message);
             });
@@ -1062,6 +1115,7 @@ namespace ChapterDB.Emby.Core.Sync
 
             var video = _library.GetVideo(id);
             var current = _library.GetChapters(id) ?? new List<ChapterEntry>();
+            Settle(record, current);
             var plan = ReviewPlan(current, record, record.Suggestion, video?.RunTimeTicks, o);
             var lines = new List<string>
             {
@@ -1095,6 +1149,19 @@ namespace ChapterDB.Emby.Core.Sync
             var t = TimeSpan.FromTicks(e.StartTicks);
             string time = t.TotalHours >= 1 ? t.ToString(@"h\:mm\:ss", CultureInfo.InvariantCulture) : t.ToString(@"m\:ss", CultureInfo.InvariantCulture);
             return e.MarkerType == Marker.Chapter ? time + " " + e.Name : time + " [" + Marker.Describe(e.MarkerType) + "]";
+        }
+
+        /// <summary>Adds to the lifetime request counter under the same lock as syncs and admin actions.</summary>
+        public void AddLifetimeRequests(int count)
+        {
+            if (count > 0)
+            {
+                WithState(state =>
+                {
+                    state.LifetimeRequests += count;
+                    return Result(true, string.Empty);
+                });
+            }
         }
 
         private ActionResult WithState(Func<PluginState, ActionResult> action)

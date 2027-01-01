@@ -101,7 +101,7 @@ const bodyText = page => page.evaluate(() => document.body.innerText);
     await page.locator('.dialog button:visible').filter({ hasText: /^Undo latest change$/ }).first().click();
     await page.waitForTimeout(3000);
     text = await bodyText(page);
-    check('undo reports success', text.includes('Undid the approved change'), text.match(/Undid[^\n]*/)?.[0] || text.match(/Restore\n[^\n]*/)?.[0]);
+    check('undo reports success', text.includes('Undid the change') && text.includes('(approved)'), text.match(/Undid[^\n]*/)?.[0] || text.match(/Restore\n[^\n]*/)?.[0]);
 
     const row = page.locator('.listItem', { hasText: 'Synthetic Alpha' }).first();
     await row.getByRole('button', { name: /Restore original/ }).click();

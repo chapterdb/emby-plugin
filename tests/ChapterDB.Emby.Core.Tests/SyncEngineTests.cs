@@ -366,7 +366,8 @@ public sealed class SyncEngineTests : IDisposable
         }
 
         _api.Responder = _ => Sets.Miss();
-        var opts = Opts(o => { o.WriteIntroMarkers = false; o.WriteCreditsMarkers = false; o.MaxLookupsPerRun = 500; });
+        _api.LastUsage = new UsageSnapshot { Limit = 1_000_000, Remaining = 1_000_000, ResetsAt = _now.AddDays(30), Window = "month" };
+        var opts = Opts(o => { o.WriteIntroMarkers = false; o.WriteCreditsMarkers = false; o.MaxLookupsPerRun = 500; o.SpreadEvenly = false; });
         var sw = System.Diagnostics.Stopwatch.StartNew();
         var runs = 0;
         while (true)
@@ -469,7 +470,8 @@ public sealed class SyncEngineTests : IDisposable
         Assert.Contains("My scene", _lib.Chapters[1].Select(c => c.Name)); // undo brings back the edited list it replaced
 
         Assert.True(engine.Restore(1, force: true).Ok);
-        Assert.Empty(_lib.Chapters[1]); // restore original goes back to before the plugin's first write
+        // The edits an approved replacement overwrote became that group's original, so restore brings them back.
+        Assert.Contains("My scene", _lib.Chapters[1].Select(c => c.Name));
     }
 
     [Fact]

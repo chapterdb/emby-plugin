@@ -22,7 +22,7 @@ namespace ChapterDB.Emby.UI
         public override string EditorDescription =>
             "Matches that need your decision: lower-confidence matches, (if enabled) ChapterDB chapters for items that already have their own, "
             + "corrections that aren't verified, and ChapterDB revisions of entries you edited. "
-            + "Open one to see exactly what would change. Every change is recorded in the item's history and can be undone.";
+            + "Open one to see exactly what would change. The item's last 10 changes are kept in its history and can be undone one at a time, newest first.";
 
         public LabelItem CountLabel { get; set; } = new LabelItem(string.Empty);
 
@@ -266,7 +266,9 @@ namespace ChapterDB.Emby.UI
                 items.Count(i => i.Status == SyncStatus.HasOwnData), items.Count(i => i.Status == SyncStatus.NotIdentifiable), state.LifetimeRequests);
 
             ui.Changed.Clear();
-            foreach (var r in items.Where(i => i.Owned.Count > 0).OrderByDescending(i => i.AppliedAt).Take(MaxShown))
+            // Items with the plugin's entries, and items whose latest change was a restore (so it can still be undone).
+            var changed = items.Where(i => i.Owned.Count > 0 || i.History.LastOrDefault(h => !h.Reverted && h.Action != "Undone") is HistoryEntry h && !h.IsWrite);
+            foreach (var r in changed.OrderByDescending(i => i.History.LastOrDefault()?.At ?? i.AppliedAt ?? DateTimeOffset.MinValue).Take(MaxShown))
             {
                 string id = r.Id.ToString(CultureInfo.InvariantCulture);
                 ui.Changed.Add(new GenericListItem
@@ -277,12 +279,12 @@ namespace ChapterDB.Emby.UI
                     IconMode = ItemListIconMode.SmallRegular,
                     Status = ItemStatusUi.Succeeded,
                     Button1 = new ButtonItem("History") { Icon = IconNames.history, Data1 = "History:" + id, Data2 = id },
-                    Button2 = new ButtonItem("Restore original") { Icon = IconNames.restore, Data1 = "Restore:" + id, Data2 = id },
+                    Button2 = r.Owned.Count > 0 ? new ButtonItem("Restore original") { Icon = IconNames.restore, Data1 = "Restore:" + id, Data2 = id } : null,
                 });
             }
 
-            ui.RestoreAllButton.IsEnabled = ui.Changed.Count > 0;
-            ui.ForceRestoreAllButton.IsEnabled = ui.Changed.Count > 0;
+            ui.RestoreAllButton.IsEnabled = items.Any(i => i.Owned.Count > 0);
+            ui.ForceRestoreAllButton.IsEnabled = items.Any(i => i.Owned.Count > 0);
         }
 
         internal static string When(DateTimeOffset t) => t.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
@@ -326,8 +328,16 @@ namespace ChapterDB.Emby.UI
                         return Task.FromResult<IPluginUIView>(this);
                     }
 
-                    _plugin.Service.NextRunIgnoresPacing = true;
-                    _plugin.AppHost.Resolve<ITaskManager>().QueueIfNotRunning<SyncTask>();
+                    var tasks = _plugin.AppHost.Resolve<ITaskManager>();
+                    if (tasks.ScheduledTasks.Any(t => t.ScheduledTask is SyncTask && t.State != TaskState.Idle))
+                    {
+                        UI.Paused.Status = ItemStatusUi.Warning;
+                        UI.Paused.StatusText = "A sync is already running. Try again when it has finished.";
+                        return Task.FromResult<IPluginUIView>(this);
+                    }
+
+                    _plugin.Service.RequestUnpacedRun();
+                    tasks.QueueIfNotRunning<SyncTask>();
                     _plugin.Logger.Info("ChapterDB: sync without daily pacing requested by an administrator.");
                     UI.Paused.Status = ItemStatusUi.InProgress;
                     UI.Paused.StatusText = "Sync without daily pacing started. Press Refresh to see results.";
@@ -406,7 +416,7 @@ namespace ChapterDB.Emby.UI
                     PrimaryText = StatusView.When(h.At) + " - " + h.Action + (h.Reverted ? " (undone)" : string.Empty),
                     SecondaryText = h.Summary + (h.IsWrite ? " (ChapterDB set " + h.SetId + " rev " + h.Revision + ")" : string.Empty),
                     IconMode = ItemListIconMode.NoIcons,
-                    Status = h.Reverted ? ItemStatusUi.None : h.IsWrite ? ItemStatusUi.Succeeded : ItemStatusUi.Warning,
+                    Status = h.Reverted || h.Action == "Undone" ? ItemStatusUi.None : h.IsWrite ? ItemStatusUi.Succeeded : ItemStatusUi.Warning,
                 });
             }
 
@@ -415,7 +425,7 @@ namespace ChapterDB.Emby.UI
                 ui.Entries.Add(new GenericListItem { PrimaryText = "No changes recorded.", IconMode = ItemListIconMode.NoIcons });
             }
 
-            AllowOk = history.Any(h => h.IsWrite && !h.Reverted);
+            AllowOk = history.Any(h => !h.Reverted && h.Action != "Undone");
             ContentData = ui;
         }
 

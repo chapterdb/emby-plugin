@@ -6,7 +6,7 @@ The plugin talks to one service: the ChapterDB address in its settings (`https:/
 
 | Request | When | Data sent | Why |
 | --- | --- | --- | --- |
-| `GET /v1/keys/current` | You press **Test connection**, and once at the start of a sync that has files to look up | Your API key (header) and the plugin version (User-Agent) | Shows which account and scopes the key has; reads the remaining allowance and reset time so the sync can pace itself. Doesn't count against the allowance. |
+| `GET /v1/keys/current` | You press **Test connection**, and once at the start of a sync that has files to look up (or while paused after the allowance ran out, to see whether it has reset) | Your API key (header) and the plugin version (User-Agent) | Shows which account and scopes the key has; reads the remaining allowance and reset time so the sync can pace itself. Doesn't count against the allowance. |
 | `POST /v1/match` | A sync looks up a movie or episode | Your API key (header); the file's OpenSubtitles hash (16 hex characters computed from the file size and the first and last 64 KB); the file size in bytes; the runtime in milliseconds; the media type (movie/episode); the TMDB, TVDB, IMDb and AniList IDs Emby has for the item or its series; season and episode numbers; your chosen language, review options and the plugin version (User-Agent) | Finds the chapters for this exact file, or for the same title. |
 
 Never sent: file names, folder paths, titles, your Emby server name or address, Emby user names, watch history, IP addresses of your devices, or any other library data. ChapterDB receives your server's public IP address as part of any internet connection, like any web request.

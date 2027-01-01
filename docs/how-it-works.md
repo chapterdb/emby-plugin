@@ -30,7 +30,7 @@ Emby Server
    - a new revision of the set already applied, verified, exact, and the group still holds the plugin's own unedited entries → updated (if automatic corrections are on);
    - anything else (likely/possible matches, unverified or approximate corrections, a different set, a revision of entries someone edited, replacing foreign entries) → Review;
    - no match → re-check later (1, 3, 7, 14, 30 days, or ChapterDB's hint). If ChapterDB says the applied set is gone, the plugin's unedited entries are replaced by the earlier list; other miss reasons leave them alone.
-9. **Write** by merging: groups the plugin doesn't touch are kept entry for entry, chapter images at unchanged positions are kept. The list before the plugin's first change is kept for **Restore original**, and the list before each change is recorded in the item's history for **Undo**.
+9. **Write** by merging: groups the plugin doesn't touch are kept entry for entry, chapter images at unchanged positions are kept. The list before the plugin's first change is kept for **Restore original** (for an approved replacement of someone's edits, those edits become the original of the groups replaced), and the list before each change is recorded in the item's history for **Undo**.
 
 Recaps and previews are counted but not written: Emby has no marker type for them. Unknown marker types from newer Emby versions are kept untouched.
 
