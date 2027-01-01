@@ -592,6 +592,29 @@ public sealed class SyncEngineTests : IDisposable
     }
 
     [Fact]
+    public async Task FailedSaveIsRolledBackInTheJournalToo()
+    {
+        _lib.Add(1, tmdb: 1);
+        _lib.Add(2, tmdb: 2);
+        _api.Responder = _ => Sets.Found(Sets.Named());
+        ItemRecord? item1AfterCrash = null;
+        _lib.OnSave = id =>
+        {
+            if (id == 1)
+            {
+                throw new IOException("disk full");
+            }
+
+            item1AfterCrash = new StateStore(_store.Path).Load().Items[1]; // what a crash at this point would leave
+        };
+        await Engine().RunAsync(Opts(), null, default);
+
+        Assert.NotNull(item1AfterCrash);
+        Assert.Equal(ItemStatus.Error, item1AfterCrash!.Status);
+        Assert.Empty(item1AfterCrash.Owned);
+    }
+
+    [Fact]
     public void TornJournalLineIsIgnored()
     {
         var r = new ItemRecord { Id = 7, Status = ItemStatus.Applied, Original = new List<ChapterEntry>() };

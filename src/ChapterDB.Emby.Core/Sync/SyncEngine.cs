@@ -494,6 +494,15 @@ namespace ChapterDB.Emby.Core.Sync
                 record.Status = ItemStatus.Error;
                 record.Message = "Emby refused to save chapters: " + ex.Message;
                 _log?.Warn("Saving chapters for item " + video.Id + " failed: " + ex.Message);
+                try
+                {
+                    _store.Journal(record); // a later line wins on replay, so a crash now can't resurrect the failed write
+                }
+                catch (Exception journalEx)
+                {
+                    _log?.Warn("Couldn't record the failed save for item " + video.Id + ": " + journalEx.Message);
+                }
+
                 return false;
             }
 
