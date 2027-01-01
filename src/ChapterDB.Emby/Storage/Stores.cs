@@ -47,6 +47,12 @@ namespace ChapterDB.Emby.Storage
 
         public bool RestoreOnRetraction { get; set; } = true;
 
+        public bool AutoCorrections { get; set; } = true;
+
+        public int MonthlyBudget { get; set; }
+
+        public bool SpreadEvenly { get; set; } = true;
+
         public SyncOptions ToSyncOptions() => new SyncOptions
         {
             Mode = Mode,
@@ -64,6 +70,9 @@ namespace ChapterDB.Emby.Storage
             MinRequestIntervalMs = Math.Max(100, MinRequestIntervalMs),
             AllowanceReserve = Math.Max(0, AllowanceReserve),
             RestoreOnRetraction = RestoreOnRetraction,
+            AutoCorrections = AutoCorrections,
+            MonthlyBudget = Math.Max(0, MonthlyBudget),
+            SpreadEvenly = SpreadEvenly,
         };
 
         public string ToJson() => JsonText.Write(new Dictionary<string, object>
@@ -85,6 +94,9 @@ namespace ChapterDB.Emby.Storage
             ["minIntervalMs"] = MinRequestIntervalMs,
             ["reserve"] = AllowanceReserve,
             ["restoreOnRetraction"] = RestoreOnRetraction,
+            ["autoCorrections"] = AutoCorrections,
+            ["monthlyBudget"] = MonthlyBudget,
+            ["spreadEvenly"] = SpreadEvenly,
         }, indent: true);
 
         public static PluginSettings FromJson(string json)
@@ -112,6 +124,9 @@ namespace ChapterDB.Emby.Storage
             d.MinRequestIntervalMs = (int)(JsonGet.Long(o, "minIntervalMs") ?? d.MinRequestIntervalMs);
             d.AllowanceReserve = (int)(JsonGet.Long(o, "reserve") ?? d.AllowanceReserve);
             d.RestoreOnRetraction = JsonGet.Bool(o, "restoreOnRetraction") ?? d.RestoreOnRetraction;
+            d.AutoCorrections = JsonGet.Bool(o, "autoCorrections") ?? d.AutoCorrections;
+            d.MonthlyBudget = (int)(JsonGet.Long(o, "monthlyBudget") ?? d.MonthlyBudget);
+            d.SpreadEvenly = JsonGet.Bool(o, "spreadEvenly") ?? d.SpreadEvenly;
             return d;
         }
     }

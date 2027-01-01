@@ -20,8 +20,9 @@ namespace ChapterDB.Emby.UI
         public override string EditorTitle => "Review";
 
         public override string EditorDescription =>
-            "Matches that need your decision: lower-confidence matches, and (if enabled) ChapterDB chapters for items that already have their own. "
-            + "Open one to see exactly what would change. Applying keeps a copy of the current chapters so you can restore them.";
+            "Matches that need your decision: lower-confidence matches, (if enabled) ChapterDB chapters for items that already have their own, "
+            + "corrections that aren't verified, and ChapterDB revisions of entries you edited. "
+            + "Open one to see exactly what would change. Every change is recorded in the item's history and can be undone.";
 
         public LabelItem CountLabel { get; set; } = new LabelItem(string.Empty);
 
@@ -104,7 +105,7 @@ namespace ChapterDB.Emby.UI
     {
         public override string EditorTitle => "Apply ChapterDB chapters?";
 
-        public override string EditorDescription => "Review the change below. Apply writes it; the item's current list is saved first so it can be restored.";
+        public override string EditorDescription => "Review the change below. Apply writes it; the item's current list is saved in its history first, so it can be undone.";
 
         [DisplayName("What would change")]
         public GenericItemList Lines { get; set; } = new GenericItemList();
@@ -154,6 +155,8 @@ namespace ChapterDB.Emby.UI
 
         public StatusItem Allowance { get; set; } = new StatusItem("ChapterDB allowance", "Shown after the first lookup.");
 
+        public StatusItem Budget { get; set; } = new StatusItem("This server's use", "Shown after the first sync.");
+
         public StatusItem Paused { get; set; } = new StatusItem("Sync", "Ready");
 
         public StatusItem LastRun { get; set; } = new StatusItem("Last sync", "Not run yet");
@@ -164,6 +167,13 @@ namespace ChapterDB.Emby.UI
 
         public ButtonItem RefreshButton { get; set; } = new ButtonItem("Refresh") { Icon = IconNames.refresh, Data1 = "Refresh" };
 
+        public ButtonItem ScanUnpacedButton { get; set; } = new ButtonItem("Sync now without daily pacing")
+        {
+            Icon = IconNames.warning,
+            Data1 = "ScanUnpaced",
+            ConfirmationPrompt = "This sync ignores today's share and can use all of your remaining ChapterDB allowance at once.",
+        };
+
         public SpacerItem Spacer1 { get; set; } = new SpacerItem();
 
         public CaptionItem ChangedCaption { get; set; } = new CaptionItem("Changed by the plugin");
@@ -171,11 +181,11 @@ namespace ChapterDB.Emby.UI
         [DisplayName("Most recent first")]
         public GenericItemList Changed { get; set; } = new GenericItemList();
 
-        public ButtonItem RestoreAllButton { get; set; } = new ButtonItem("Restore all")
+        public ButtonItem RestoreAllButton { get; set; } = new ButtonItem("Restore all originals")
         {
             Icon = IconNames.restore,
             Data1 = "RestoreAll",
-            ConfirmationPrompt = "Put back the chapters every item had before the plugin changed it? Items edited since then are left as they are.",
+            ConfirmationPrompt = "Put back the chapters every item had before the plugin first changed it? Items edited since then are left as they are.",
         };
 
         public ButtonItem ForceRestoreAllButton { get; set; } = new ButtonItem("Restore all, including edited items")
@@ -227,6 +237,16 @@ namespace ChapterDB.Emby.UI
                 ui.Paused.StatusText = "Ready. Runs daily and after library scans (Scheduled Tasks > ChapterDB).";
             }
 
+            var b = state.Budget;
+            var settings = _plugin.Service.Settings.Get();
+            ui.Budget.StatusText = b?.Window == null
+                ? "Shown after the first sync."
+                : (b.UsedThisWindow + " lookups this billing period" + (settings.MonthlyBudget > 0 ? " of this server's budget of " + settings.MonthlyBudget : string.Empty)
+                    + (settings.SpreadEvenly && b.DayShare != null ? "; today's share " + b.DayShare + ", " + b.UsedToday + " used" : "; " + b.UsedToday + " today")
+                    + ". New and unmatched files go first.");
+            ui.ScanUnpacedButton.ConfirmationPrompt = UnpacedWarning(state, settings);
+            ui.ScanUnpacedButton.IsVisible = settings.SpreadEvenly || settings.MaxLookupsPerRun > 0;
+
             var run = state.LastRun;
             if (run != null)
             {
@@ -234,7 +254,9 @@ namespace ChapterDB.Emby.UI
                 ui.LastRun.StatusText = When(run.StartedAt) + ": " + run.Considered + " items checked, " + run.Lookups + " lookups (" + run.Requests + " requests), "
                     + run.Applied + " filled, " + run.Updated + " updated, " + run.Reapplied + " re-applied, " + run.QueuedForReview + " for review, "
                     + run.NoMatch + " not in ChapterDB yet, " + run.SkippedHasOwnData + " already had their own, " + run.SkippedNotDue + " not due, "
-                    + run.Errors + " errors." + (run.StoppedReason != null ? " Stopped: " + run.StoppedReason : string.Empty);
+                    + run.Errors + " errors." + (run.CacheHits > 0 ? " " + run.CacheHits + " answered from saved results." : string.Empty)
+                    + (run.IgnoredPacing ? " Run without daily pacing." : string.Empty)
+                    + (run.StoppedReason != null ? " Stopped: " + run.StoppedReason : string.Empty);
             }
 
             var items = state.Items.Values;
@@ -254,7 +276,8 @@ namespace ChapterDB.Emby.UI
                     Icon = IconNames.bookmark,
                     IconMode = ItemListIconMode.SmallRegular,
                     Status = ItemStatusUi.Succeeded,
-                    Button1 = new ButtonItem("Restore") { Icon = IconNames.restore, Data1 = "Restore:" + id, Data2 = id },
+                    Button1 = new ButtonItem("History") { Icon = IconNames.history, Data1 = "History:" + id, Data2 = id },
+                    Button2 = new ButtonItem("Restore original") { Icon = IconNames.restore, Data1 = "Restore:" + id, Data2 = id },
                 });
             }
 
@@ -262,7 +285,18 @@ namespace ChapterDB.Emby.UI
             ui.ForceRestoreAllButton.IsEnabled = ui.Changed.Count > 0;
         }
 
-        private static string When(DateTimeOffset t) => t.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+        internal static string When(DateTimeOffset t) => t.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+
+        private static string UnpacedWarning(PluginState state, Storage.PluginSettings s)
+        {
+            var u = state.Usage;
+            string left = u?.Remaining is long r
+                ? "up to " + Math.Max(0, r - s.AllowanceReserve).ToString("N0", CultureInfo.InvariantCulture) + " of the " + r.ToString("N0", CultureInfo.InvariantCulture) + " requests left on your ChapterDB account"
+                : "all of your remaining ChapterDB allowance";
+            string budget = s.MonthlyBudget > 0 ? " (at most this server's monthly budget of " + s.MonthlyBudget + ")" : string.Empty;
+            return "This sync ignores today's share and the per-run cap and can use " + left + budget
+                + " right away. Later syncs this billing period then have less to work with. The reserve you set is still kept. Continue?";
+        }
 
         public override Task<IPluginUIView> RunCommand(string itemId, string commandId, string data)
         {
@@ -284,6 +318,22 @@ namespace ChapterDB.Emby.UI
                     UI.Paused.Status = ItemStatusUi.InProgress;
                     UI.Paused.StatusText = "Sync started. Press Refresh to see results.";
                     return Task.FromResult<IPluginUIView>(this);
+                case "ScanUnpaced":
+                    if (string.IsNullOrEmpty(_plugin.Service.Credentials.GetKey()))
+                    {
+                        UI.Paused.Status = ItemStatusUi.Warning;
+                        UI.Paused.StatusText = "Save an API key on the settings page first.";
+                        return Task.FromResult<IPluginUIView>(this);
+                    }
+
+                    _plugin.Service.NextRunIgnoresPacing = true;
+                    _plugin.AppHost.Resolve<ITaskManager>().QueueIfNotRunning<SyncTask>();
+                    _plugin.Logger.Info("ChapterDB: sync without daily pacing requested by an administrator.");
+                    UI.Paused.Status = ItemStatusUi.InProgress;
+                    UI.Paused.StatusText = "Sync without daily pacing started. Press Refresh to see results.";
+                    return Task.FromResult<IPluginUIView>(this);
+                case "History":
+                    return Task.FromResult<IPluginUIView>(new HistoryDialog(PluginId, _plugin, id));
                 case "Restore":
                     Show(engine.Restore(id, force: false));
                     break;
@@ -301,11 +351,81 @@ namespace ChapterDB.Emby.UI
             return Task.FromResult<IPluginUIView>(this);
         }
 
+        public override void OnDialogResult(IPluginUIView dialogView, bool completedOk, object data)
+        {
+            if (dialogView is HistoryDialog h && h.Result != null)
+            {
+                Show(h.Result);
+            }
+
+            Load();
+            RaiseUIViewInfoChanged();
+        }
+
         private void Show(SyncEngine.ActionResult r)
         {
             UI.RestoreResult.Status = r.Ok ? ItemStatusUi.Succeeded : ItemStatusUi.Warning;
             UI.RestoreResult.StatusText = r.Message;
             _plugin.Logger.Info("ChapterDB restore: {0}", r.Message);
+        }
+    }
+
+    public class HistoryUI : EditableOptionsBase
+    {
+        public override string EditorTitle => "Change history";
+
+        public override string EditorDescription =>
+            "Every change the plugin made to this item, newest first. Undo puts the entries of the latest change back exactly as they were just before it, "
+            + "including edits an approved replacement overwrote. Restore original (on the Status tab) goes back to before the plugin's first change.";
+
+        [DisplayName("Changes")]
+        public GenericItemList Entries { get; set; } = new GenericItemList();
+
+        [DisplayName("Undo even if the entries were changed since")]
+        [Description("Normally entries that were edited after the plugin's change are left alone.")]
+        public bool Force { get; set; }
+    }
+
+    internal sealed class HistoryDialog : DialogView
+    {
+        private readonly Plugin _plugin;
+        private readonly long _id;
+
+        public HistoryDialog(string pluginId, Plugin plugin, long id)
+            : base(pluginId)
+        {
+            _plugin = plugin;
+            _id = id;
+            OKButtonCaption = "Undo latest change";
+            var ui = new HistoryUI();
+            var history = plugin.Service.CreateEngine().History(id);
+            foreach (var h in history)
+            {
+                ui.Entries.Add(new GenericListItem
+                {
+                    PrimaryText = StatusView.When(h.At) + " - " + h.Action + (h.Reverted ? " (undone)" : string.Empty),
+                    SecondaryText = h.Summary + (h.IsWrite ? " (ChapterDB set " + h.SetId + " rev " + h.Revision + ")" : string.Empty),
+                    IconMode = ItemListIconMode.NoIcons,
+                    Status = h.Reverted ? ItemStatusUi.None : h.IsWrite ? ItemStatusUi.Succeeded : ItemStatusUi.Warning,
+                });
+            }
+
+            if (history.Count == 0)
+            {
+                ui.Entries.Add(new GenericListItem { PrimaryText = "No changes recorded.", IconMode = ItemListIconMode.NoIcons });
+            }
+
+            AllowOk = history.Any(h => h.IsWrite && !h.Reverted);
+            ContentData = ui;
+        }
+
+        public SyncEngine.ActionResult Result { get; private set; }
+
+        public override Task OnOkCommand(string providerId, string commandId, string data)
+        {
+            Result = _plugin.Service.CreateEngine().Undo(_id, ((HistoryUI)ContentData).Force);
+            _plugin.Logger.Info("ChapterDB undo: item {0}: {1}", _id, Result.Message);
+            return Task.CompletedTask;
         }
     }
 

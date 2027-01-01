@@ -4,6 +4,7 @@ using Xunit;
 
 namespace ChapterDB.Emby.Core.Tests;
 
+[Collection("engine")]
 public sealed class SyncEngineTests : IDisposable
 {
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "cdb-emby-tests-" + Guid.NewGuid().ToString("n"));
@@ -172,7 +173,7 @@ public sealed class SyncEngineTests : IDisposable
         var engine = Engine();
         await engine.RunAsync(Opts(), null, default);
         engine.RestoreAll(force: false);
-        _now = _now.AddDays(40);
+        _now = _now.AddDays(61);
         await engine.RunAsync(Opts(), null, default);
 
         Assert.Empty(_lib.Chapters[1]);
@@ -188,7 +189,7 @@ public sealed class SyncEngineTests : IDisposable
         await engine.RunAsync(Opts(), null, default);
         _lib.Chapters[1][0].Name = "My name";
         _api.Responder = _ => Sets.Found(Sets.Named(rev: 2));
-        _now = _now.AddDays(31);
+        _now = _now.AddDays(61);
         await engine.RunAsync(Opts(o => { o.WriteIntroMarkers = false; o.WriteCreditsMarkers = false; }), null, default);
 
         Assert.Equal("My name", _lib.Chapters[1][0].Name);
@@ -204,7 +205,7 @@ public sealed class SyncEngineTests : IDisposable
         var revised = Sets.Named(rev: 2);
         revised.Chapters[1].Name = "The Vault";
         _api.Responder = _ => Sets.Found(revised);
-        _now = _now.AddDays(31);
+        _now = _now.AddDays(61);
         var s = await engine.RunAsync(Opts(), null, default);
 
         Assert.Equal(1, s.Updated);
@@ -418,7 +419,7 @@ public sealed class SyncEngineTests : IDisposable
         var engine = Engine();
         await engine.RunAsync(Opts(), null, default);
         _api.Responder = _ => Sets.Miss();
-        _now = _now.AddDays(31);
+        _now = _now.AddDays(61);
         var s = await engine.RunAsync(Opts(), null, default);
 
         Assert.Equal(1, s.Restored);
@@ -438,7 +439,7 @@ public sealed class SyncEngineTests : IDisposable
         var engine = Engine();
         await engine.RunAsync(Opts(), null, default);
         _api.Responder = _ => Sets.Miss(reason: reason);
-        _now = _now.AddDays(31);
+        _now = _now.AddDays(61);
         var s = await engine.RunAsync(Opts(), null, default);
 
         Assert.Equal(restored ? 1 : 0, s.Restored);
@@ -446,7 +447,7 @@ public sealed class SyncEngineTests : IDisposable
     }
 
     [Fact]
-    public async Task ApprovedReplacementOfEditedChaptersCanBeRestoredToTheEditedList()
+    public async Task ApprovedReplacementOfEditedChaptersCanBeUndoneToTheEditedList()
     {
         _lib.Add(1);
         _api.Responder = _ => Sets.Found(Sets.Named());
@@ -458,14 +459,17 @@ public sealed class SyncEngineTests : IDisposable
         _lib.Chapters[1] = edited; // someone edits the chapters in Emby
 
         _api.Responder = _ => Sets.Found(Sets.Named(rev: 2));
-        _now = _now.AddDays(31);
+        _now = _now.AddDays(61);
         await engine.RunAsync(opts, null, default);
         Assert.Contains("My scene", _lib.Chapters[1].Select(c => c.Name)); // edits are never replaced automatically
         Assert.True(engine.ApplySuggestion(1, opts).Ok);
         Assert.DoesNotContain("My scene", _lib.Chapters[1].Select(c => c.Name));
 
-        Assert.True(engine.Restore(1, force: false).Ok);
-        Assert.Contains("My scene", _lib.Chapters[1].Select(c => c.Name)); // the replaced list comes back, not the empty one
+        Assert.True(engine.Undo(1, force: false).Ok);
+        Assert.Contains("My scene", _lib.Chapters[1].Select(c => c.Name)); // undo brings back the edited list it replaced
+
+        Assert.True(engine.Restore(1, force: true).Ok);
+        Assert.Empty(_lib.Chapters[1]); // restore original goes back to before the plugin's first write
     }
 
     [Fact]
@@ -480,9 +484,9 @@ public sealed class SyncEngineTests : IDisposable
         _api.Responder = r => { if (r.Title!.TmdbId == 2) cts.Cancel(); return Sets.Found(Sets.Named()); };
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Engine().RunAsync(Opts(), null, cts.Token));
 
-        var st = _store.Load();
-        Assert.Equal(ItemStatus.Applied, st.Items[1].Status);
-        Assert.NotNull(st.Items[1].Original);
+        var st = _store.Load(); // new items go newest first: 3 was written before the cancel
+        Assert.Equal(ItemStatus.Applied, st.Items[3].Status);
+        Assert.NotNull(st.Items[3].Original);
         Assert.Contains("cancelled", st.LastRun!.StoppedReason);
     }
 
@@ -600,12 +604,12 @@ public sealed class SyncEngineTests : IDisposable
         ItemRecord? item1AfterCrash = null;
         _lib.OnSave = id =>
         {
-            if (id == 1)
+            if (id == 2)
             {
                 throw new IOException("disk full");
             }
 
-            item1AfterCrash = new StateStore(_store.Path).Load().Items[1]; // what a crash at this point would leave
+            item1AfterCrash = new StateStore(_store.Path).Load().Items[2]; // what a crash at this point would leave (items go newest first)
         };
         await Engine().RunAsync(Opts(), null, default);
 

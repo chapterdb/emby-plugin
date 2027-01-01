@@ -69,6 +69,20 @@ namespace ChapterDB.Emby.Core.Sync
         /// <summary>Set id and revision the administrator dismissed, so it isn't offered again.</summary>
         public string DismissedKey { get; set; }
 
+        /// <summary>The plugin's changes to this item, oldest first (at most <see cref="MaxHistory"/>).</summary>
+        public List<HistoryEntry> History { get; set; } = new List<HistoryEntry>();
+
+        public const int MaxHistory = 10;
+
+        public void AddHistory(HistoryEntry e)
+        {
+            History.Add(e);
+            while (History.Count > MaxHistory)
+            {
+                History.RemoveAt(0); // the pre-plugin list stays in Original regardless
+            }
+        }
+
         public Dictionary<string, object> ToJson()
         {
             var m = new Dictionary<string, object>
@@ -103,6 +117,11 @@ namespace ChapterDB.Emby.Core.Sync
             if (AppliedResult != null)
             {
                 m["appliedResult"] = AppliedResult.ToJson();
+            }
+
+            if (History.Count > 0)
+            {
+                m["history"] = History.Select(h => (object)h.ToJson()).ToList();
             }
 
             return m;
@@ -162,6 +181,11 @@ namespace ChapterDB.Emby.Core.Sync
                 r.AppliedResult = MatchResult.FromJson(applied);
             }
 
+            foreach (var h in JsonGet.Arr(o, "history") ?? new List<object>())
+            {
+                r.History.Add(HistoryEntry.FromJson(h));
+            }
+
             return r;
         }
 
@@ -211,8 +235,22 @@ namespace ChapterDB.Emby.Core.Sync
 
         public bool DryRun { get; set; }
 
+        /// <summary>Items answered from the plugin's saved answers instead of a new lookup.</summary>
+        public int CacheHits { get; set; }
+
+        /// <summary>Lookups this run was allowed (null = no known limit), and what set that limit.</summary>
+        public int? LookupBudget { get; set; }
+
+        public string BudgetLimitedBy { get; set; }
+
+        public bool IgnoredPacing { get; set; }
+
         public Dictionary<string, object> ToJson() => new Dictionary<string, object>
         {
+            ["cacheHits"] = CacheHits,
+            ["budget"] = LookupBudget,
+            ["budgetBy"] = BudgetLimitedBy,
+            ["ignoredPacing"] = IgnoredPacing,
             ["started"] = ItemRecord.Iso(StartedAt),
             ["finished"] = ItemRecord.Iso(FinishedAt),
             ["considered"] = Considered,
@@ -260,6 +298,10 @@ namespace ChapterDB.Emby.Core.Sync
                 Deferred = I(o, "deferred"),
                 StoppedReason = JsonGet.Str(o, "stopped"),
                 DryRun = JsonGet.Bool(o, "dry") ?? false,
+                CacheHits = I(o, "cacheHits"),
+                LookupBudget = JsonGet.Long(o, "budget") is long lb ? (int?)lb : null,
+                BudgetLimitedBy = JsonGet.Str(o, "budgetBy"),
+                IgnoredPacing = JsonGet.Bool(o, "ignoredPacing") ?? false,
             };
         }
 
@@ -281,6 +323,22 @@ namespace ChapterDB.Emby.Core.Sync
 
         public int LifetimeRequests { get; set; }
 
+        /// <summary>Answers by request key (fingerprint, size, runtime, IDs, options); see <see cref="CachedAnswer"/>.</summary>
+        public Dictionary<string, CachedAnswer> Cache { get; } = new Dictionary<string, CachedAnswer>();
+
+        /// <summary>Fingerprints by "path|size|modified", so a re-created Emby item doesn't re-read its file.</summary>
+        public Dictionary<string, string> FileHashes { get; } = new Dictionary<string, string>();
+
+        public BudgetState Budget { get; set; } = new BudgetState();
+
+        public void PruneCache(DateTimeOffset now)
+        {
+            foreach (var k in Cache.Where(kv => kv.Value.Expires <= now).Select(kv => kv.Key).ToList())
+            {
+                Cache.Remove(k);
+            }
+        }
+
         public string ToJson()
         {
             var m = new Dictionary<string, object>
@@ -291,6 +349,9 @@ namespace ChapterDB.Emby.Core.Sync
                 ["pausedReason"] = PausedReason,
                 ["lifetimeRequests"] = LifetimeRequests,
                 ["items"] = Items.Values.OrderBy(i => i.Id).Select(i => (object)i.ToJson()).ToList(),
+                ["cache"] = Cache.ToDictionary(k => k.Key, k => (object)k.Value.ToJson()),
+                ["fileHashes"] = FileHashes.ToDictionary(k => k.Key, k => (object)k.Value),
+                ["budget"] = Budget.ToJson(),
             };
             if (Usage != null)
             {
@@ -326,6 +387,20 @@ namespace ChapterDB.Emby.Core.Sync
                 }
             }
 
+            foreach (var kv in JsonGet.Obj(root, "cache") ?? new Dictionary<string, object>())
+            {
+                s.Cache[kv.Key] = CachedAnswer.FromJson(kv.Value);
+            }
+
+            foreach (var kv in JsonGet.Obj(root, "fileHashes") ?? new Dictionary<string, object>())
+            {
+                if (kv.Value is string h)
+                {
+                    s.FileHashes[kv.Key] = h;
+                }
+            }
+
+            s.Budget = BudgetState.FromJson(JsonGet.Obj(root, "budget"));
             var u = JsonGet.Obj(root, "usage");
             if (u != null)
             {

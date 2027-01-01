@@ -50,11 +50,16 @@ namespace ChapterDB.Emby
         public SyncEngine CreateEngine(IMatchApi api = null)
             => new SyncEngine(Library, api ?? CreateClient(), State, new Log(_logger));
 
+        /// <summary>Set by "Sync now without daily pacing"; the next run of the sync task uses it once.</summary>
+        public bool NextRunIgnoresPacing { get; set; }
+
         public async Task<RunSummary> RunAsync(IProgress<double> progress, CancellationToken ct, long[] onlyIds = null)
         {
             var settings = Settings.Get();
             var client = CreateClient();
-            var summary = await CreateEngine(client).RunAsync(settings.ToSyncOptions(), progress, ct, onlyIds).ConfigureAwait(false);
+            bool ignorePacing = NextRunIgnoresPacing;
+            NextRunIgnoresPacing = false;
+            var summary = await CreateEngine(client).RunAsync(settings.ToSyncOptions(), progress, ct, onlyIds, ignorePacing).ConfigureAwait(false);
             if (client.RequestsSent > 0)
             {
                 var st = State.Load();

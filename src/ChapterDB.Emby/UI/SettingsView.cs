@@ -72,6 +72,10 @@ namespace ChapterDB.Emby.UI
         [Description("Lets Emby apps offer 'Up next' or skip credits where supported.")]
         public bool WriteCreditsMarkers { get; set; } = true;
 
+        [DisplayName("Apply verified corrections automatically")]
+        [Description("When ChapterDB publishes a verified correction of a set the plugin applied, update the plugin's own entries, if nobody edited them. Every change is in the item's history and can be undone. Unverified or approximate corrections, a different set and anything you edited wait in the Review tab.")]
+        public bool AutoCorrections { get; set; } = true;
+
         [DisplayName("Movies")]
         public bool IncludeMovies { get; set; } = true;
 
@@ -88,7 +92,7 @@ namespace ChapterDB.Emby.UI
         public IEnumerable<EditorSelectOption> LibraryChoices { get; set; } = new List<EditorSelectOption>();
 
         [DisplayName("Sync after each library scan")]
-        [Description("New items get chapters shortly after Emby adds them. A daily sync also runs (Scheduled Tasks > ChapterDB).")]
+        [Description("New items get chapters shortly after Emby adds them. A daily sync also runs; change how often in Scheduled Tasks > ChapterDB. Extra runs don't use more of your allowance than the settings below allow.")]
         public bool RunAfterLibraryScan { get; set; } = true;
 
         public SpacerItem Spacer2 { get; set; } = new SpacerItem();
@@ -109,6 +113,24 @@ namespace ChapterDB.Emby.UI
 
         public SpacerItem Spacer3 { get; set; } = new SpacerItem();
 
+        public CaptionItem BudgetCaption { get; set; } = new CaptionItem("4. ChapterDB allowance");
+
+        public LabelItem BudgetLabel { get; set; } = new LabelItem(
+            "Each lookup uses one request of your ChapterDB account's allowance. Items that already have chapters, items not due for a re-check and files answered from the plugin's saved results cost nothing. "
+            + "New and unmatched files are looked up first.");
+
+        [DisplayName("Spread lookups over the billing period")]
+        [Description("Recommended. Uses an even daily share of what's left until your allowance resets, so a large library never uses a month's allowance in one night. A small backlog (up to a fifth of what's left) is done at once.")]
+        public bool SpreadEvenly { get; set; } = true;
+
+        [DisplayName("Monthly budget for this server")]
+        [Description("Most lookups this server may use per billing period, for example to share one account between servers. 0 = your account's full allowance.")]
+        [MinValue(0)]
+        [MaxValue(10000000)]
+        public int MonthlyBudget { get; set; }
+
+        public SpacerItem Spacer5 { get; set; } = new SpacerItem();
+
         public CaptionItem AdvancedCaption { get; set; } = new CaptionItem("Advanced");
 
         [DisplayName("Offer ChapterDB chapters for items that already have chapters")]
@@ -122,7 +144,7 @@ namespace ChapterDB.Emby.UI
         public bool RestoreOnRetraction { get; set; } = true;
 
         [DisplayName("Lookups per run")]
-        [Description("Large libraries are spread over several runs. 0 means no limit.")]
+        [Description("A cap for each scheduled run, on top of the allowance settings. 0 means no cap.")]
         [MinValue(0)]
         [MaxValue(100000)]
         [IsAdvanced]
@@ -203,6 +225,9 @@ namespace ChapterDB.Emby.UI
                 MaxLookupsPerRun = s.MaxLookupsPerRun,
                 MinRequestIntervalMs = s.MinRequestIntervalMs,
                 AllowanceReserve = s.AllowanceReserve,
+                AutoCorrections = s.AutoCorrections,
+                MonthlyBudget = s.MonthlyBudget,
+                SpreadEvenly = s.SpreadEvenly,
             };
             try
             {
@@ -241,6 +266,9 @@ namespace ChapterDB.Emby.UI
                 MaxLookupsPerRun = ui.MaxLookupsPerRun,
                 MinRequestIntervalMs = ui.MinRequestIntervalMs,
                 AllowanceReserve = ui.AllowanceReserve,
+                AutoCorrections = ui.AutoCorrections,
+                MonthlyBudget = ui.MonthlyBudget,
+                SpreadEvenly = ui.SpreadEvenly,
             };
             _plugin.Service.Settings.Save(s);
             if (!string.IsNullOrWhiteSpace(ui.NewApiKey))

@@ -54,6 +54,22 @@ public class ClientTests
     }
 
     [Fact]
+    public async Task UsageProbeReadsTheRateHeadersOfTheFreeKeyCheck()
+    {
+        var h = new ScriptedHandler().Then(HttpStatusCode.OK, """{"username":"u","key_name":"k","scopes":["read"]}""",
+            ("X-RateLimit-Limit", "500"), ("X-RateLimit-Remaining", "321"), ("X-RateLimit-Reset", "1801526400"), ("X-RateLimit-Window", "month"));
+        var u = await Client(h).RefreshUsageAsync(default);
+
+        var (req, body) = h.Seen.Single();
+        Assert.Equal(HttpMethod.Get, req.Method);
+        Assert.Equal("https://chapterdb.test/v1/keys/current", req.RequestUri!.ToString());
+        Assert.Null(body);
+        Assert.Equal(321, u!.Remaining);
+        Assert.Equal(500, u.Limit);
+        Assert.Equal("month", u.Window);
+    }
+
+    [Fact]
     public async Task OversizedResponseIsRefused()
     {
         var h = new ScriptedHandler().Then(HttpStatusCode.OK, "{\"x\":\"" + new string('a', ChapterDbClient.MaxResponseBytes) + "\"}");

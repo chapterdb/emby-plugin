@@ -30,6 +30,9 @@ namespace ChapterDB.Emby.Core.Sync
         UsageSnapshot LastUsage { get; }
 
         Task<MatchOutcome> MatchAsync(MatchRequest request, CancellationToken ct);
+
+        /// <summary>Reads the allowance without using it (GET /v1/keys/current has no cost).</summary>
+        Task<UsageSnapshot> RefreshUsageAsync(CancellationToken ct);
     }
 
     public interface ISyncLog
@@ -65,8 +68,12 @@ namespace ChapterDB.Emby.Core.Sync
             _hash = hash ?? OsHash.Compute;
         }
 
-        /// <summary>Runs a scan. <paramref name="onlyIds"/> limits it to some items and ignores their schedule ("Check now").</summary>
-        public async Task<RunSummary> RunAsync(SyncOptions o, IProgress<double> progress, CancellationToken ct, ICollection<long> onlyIds = null)
+        /// <summary>
+        /// Runs a scan. <paramref name="onlyIds"/> limits it to some items and ignores their schedule ("Check now").
+        /// <paramref name="ignorePacing"/> (the "sync now without daily pacing" button) skips today's share and the
+        /// per-run cap; the monthly budget, the reserve and ChapterDB's own limits still apply.
+        /// </summary>
+        public async Task<RunSummary> RunAsync(SyncOptions o, IProgress<double> progress, CancellationToken ct, ICollection<long> onlyIds = null, bool ignorePacing = false)
         {
             if (!await RunLock.WaitAsync(0, ct).ConfigureAwait(false))
             {
@@ -75,7 +82,7 @@ namespace ChapterDB.Emby.Core.Sync
 
             try
             {
-                return await RunCoreAsync(o, progress, ct, onlyIds).ConfigureAwait(false);
+                return await RunCoreAsync(o, progress, ct, onlyIds, ignorePacing || onlyIds != null).ConfigureAwait(false);
             }
             finally
             {
@@ -83,35 +90,78 @@ namespace ChapterDB.Emby.Core.Sync
             }
         }
 
-        private async Task<RunSummary> RunCoreAsync(SyncOptions o, IProgress<double> progress, CancellationToken ct, ICollection<long> onlyIds)
+        private sealed class Candidate
+        {
+            public LibraryVideo Video;
+            public ItemRecord Record;
+            public List<ChapterEntry> Current;
+            public bool FileChanged;
+            public int Priority;
+        }
+
+        /// <summary>Lookup order: new or changed files first (newest first), then misses that are due, then
+        /// items waiting for review, then re-checks of items that already have ChapterDB data.</summary>
+        private static int PriorityOf(ItemRecord r, bool fileChanged)
+        {
+            if (fileChanged || r.LastChecked == null)
+            {
+                return 0;
+            }
+
+            if (r.Owned.Count > 0 || r.Status == ItemStatus.Applied || r.Status == ItemStatus.HasOwnData)
+            {
+                return 3;
+            }
+
+            return r.Status == ItemStatus.Review || r.Status == ItemStatus.Dismissed ? 2 : 1;
+        }
+
+        private async Task<RunSummary> RunCoreAsync(SyncOptions o, IProgress<double> progress, CancellationToken ct, ICollection<long> onlyIds, bool manual)
         {
             var state = _store.Load();
             var now = _now();
-            var summary = new RunSummary { StartedAt = now, DryRun = o.Mode == ApplyMode.ReviewEverything };
+            var summary = new RunSummary { StartedAt = now, DryRun = o.Mode == ApplyMode.ReviewEverything, IgnoredPacing = manual };
             int requestsBefore = _api?.RequestsSent ?? 0;
 
-            if (state.PausedUntil is DateTimeOffset until && until > now && onlyIds == null)
+            if (state.PausedUntil is DateTimeOffset until && until > now && !manual)
             {
-                summary.StoppedReason = state.PausedReason ?? "Paused until the ChapterDB allowance resets.";
-                summary.FinishedAt = _now();
-                return summary; // not recorded as the last run: the paused reason is already on the page
+                // The allowance ran out earlier. Ask ChapterDB (free) whether it has been reset or raised since.
+                UsageSnapshot probe = null;
+                try
+                {
+                    probe = await ProbeAsync(ct).ConfigureAwait(false);
+                }
+                catch (ChapterDbException)
+                {
+                    // Still used up (or ChapterDB can't be reached): stay paused.
+                }
+
+                if (!(probe?.Remaining is long left) || left <= Math.Max(0, o.AllowanceReserve))
+                {
+                    summary.StoppedReason = state.PausedReason ?? "Paused until the ChapterDB allowance resets.";
+                    summary.FinishedAt = _now();
+                    return summary; // not recorded as the last run: the paused reason is already on the page
+                }
             }
 
             state.PausedUntil = null;
             state.PausedReason = null;
+            state.PruneCache(now);
 
             var videos = onlyIds == null
                 ? _library.GetVideos(o).ToList()
                 : onlyIds.Select(_library.GetVideo).Where(v => v != null).ToList();
             var answers = new Dictionary<string, MatchOutcome>();
-            bool lookupsCapped = false;
+            var seenFiles = new HashSet<string>(StringComparer.Ordinal);
+            var queue = new List<Candidate>();
             bool finished = false;
             try
             {
+                // Phase 1: everything that needs no lookup. Reading chapters and the local state is free.
                 for (int index = 0; index < videos.Count; index++)
                 {
                     ct.ThrowIfCancellationRequested();
-                    progress?.Report(videos.Count == 0 ? 100 : 100.0 * index / videos.Count);
+                    progress?.Report(videos.Count == 0 ? 50 : 50.0 * index / videos.Count);
                     var video = videos[index];
                     summary.Considered++;
 
@@ -131,6 +181,7 @@ namespace ChapterDB.Emby.Core.Sync
                         continue;
                     }
 
+                    seenFiles.Add(FileKey(video));
                     bool fileChanged = record.Size != video.Size || record.ModifiedTicks != video.DateModifiedTicks;
                     if (fileChanged)
                     {
@@ -160,7 +211,7 @@ namespace ChapterDB.Emby.Core.Sync
                         var replan = ChapterPlanner.BuildPlan(current, record, record.AppliedResult, video.RunTimeTicks, o, includeForeign: false);
                         if (replan.HasEffect)
                         {
-                            if (Write(video, record, current, replan, record.AppliedResult))
+                            if (Write(video, record, current, replan, record.AppliedResult, "Re-applied"))
                             {
                                 summary.Reapplied++;
                                 record.Message = "Re-applied after Emby removed it (" + replan.Summary() + ").";
@@ -189,30 +240,104 @@ namespace ChapterDB.Emby.Core.Sync
                         continue;
                     }
 
-                    if (o.MaxLookupsPerRun > 0 && summary.Lookups >= o.MaxLookupsPerRun)
+                    queue.Add(new Candidate { Video = video, Record = record, Current = current, FileChanged = fileChanged, Priority = PriorityOf(record, fileChanged) });
+                }
+
+                if (onlyIds == null)
+                {
+                    // Forget fingerprints of files that are no longer in the library.
+                    foreach (var k in state.FileHashes.Keys.Where(k => !seenFiles.Contains(k)).ToList())
                     {
-                        lookupsCapped = true;
-                        summary.Deferred++;
-                        continue;
+                        state.FileHashes.Remove(k);
+                    }
+                }
+
+                queue = queue.OrderBy(c => c.Priority)
+                    .ThenBy(c => c.Priority == 0 ? -c.Video.Id : (c.Record.NextCheck ?? DateTimeOffset.MinValue).UtcTicks)
+                    .ToList();
+
+                // Phase 2: lookups, most useful first, within this run's share of the allowance.
+                RunBudget budget = null;
+                UsageSnapshot probed = null;
+                int cap = int.MaxValue;
+                if (queue.Count > 0)
+                {
+                    try
+                    {
+                        probed = await ProbeAsync(ct).ConfigureAwait(false);
+                    }
+                    catch (ChapterDbAllowanceException ex)
+                    {
+                        summary.StoppedReason = ex.Message;
+                        state.PausedUntil = ex.ResetsAt ?? now.AddDays(1);
+                        state.PausedReason = ex.Message;
+                        summary.Deferred += queue.Count;
+                        queue.Clear();
+                    }
+                    catch (ChapterDbException ex)
+                    {
+                        // Wrong key, wrong address or ChapterDB down: no lookup would work either.
+                        summary.StoppedReason = ex.Message;
+                        summary.Errors++;
+                        summary.Deferred += queue.Count;
+                        queue.Clear();
+                    }
+                }
+
+                if (queue.Count > 0)
+                {
+                    var usage = probed ?? state.Usage;
+                    budget = Pacing.Compute(state.Budget, o, usage, now, manual, queue.Count);
+                    summary.LookupBudget = budget.Lookups;
+                    summary.BudgetLimitedBy = budget.LimitedBy;
+                    if (budget.Lookups is int allowed)
+                    {
+                        cap = allowed;
                     }
 
-                    if (o.AllowanceReserve > 0 && _api.LastUsage?.Remaining is long left && left <= o.AllowanceReserve)
+                    if (!manual && o.MaxLookupsPerRun > 0 && o.MaxLookupsPerRun < cap)
                     {
-                        summary.StoppedReason = "Stopped to keep " + o.AllowanceReserve + " requests of your ChapterDB allowance in reserve (set in the plugin's advanced settings).";
-                        summary.Deferred += videos.Count - index;
-                        break;
+                        cap = o.MaxLookupsPerRun;
+                        summary.LookupBudget = cap;
+                        summary.BudgetLimitedBy = "the limit of " + o.MaxLookupsPerRun + " lookups per run";
                     }
+                }
+
+                int sinceSave = 0;
+                var saveClock = System.Diagnostics.Stopwatch.StartNew();
+                for (int index = 0; index < queue.Count; index++)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    progress?.Report(50 + 50.0 * index / queue.Count);
+                    var c = queue[index];
+                    var video = c.Video;
+                    var record = c.Record;
+                    bool canLookUp = summary.Lookups < cap;
 
                     if (record.Hash == null)
                     {
-                        try
+                        string fileKey = FileKey(video);
+                        if (state.FileHashes.TryGetValue(fileKey, out var known))
                         {
-                            record.Hash = _hash(video.Path);
+                            record.Hash = known;
                         }
-                        catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+                        else if (canLookUp || state.Cache.Count > 0)
                         {
-                            Fail(record, summary, "Couldn't read the file to fingerprint it: " + ex.Message);
-                            record.NextCheck = now.AddDays(1);
+                            try
+                            {
+                                record.Hash = _hash(video.Path);
+                                state.FileHashes[fileKey] = record.Hash;
+                            }
+                            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+                            {
+                                Fail(record, summary, "Couldn't read the file to fingerprint it: " + ex.Message);
+                                record.NextCheck = now.AddDays(1);
+                                continue;
+                            }
+                        }
+                        else
+                        {
+                            Defer(record, summary, budget);
                             continue;
                         }
                     }
@@ -228,21 +353,48 @@ namespace ChapterDB.Emby.Core.Sync
                         Language = o.Language,
                     };
 
+                    string key = request.DedupeKey;
                     MatchOutcome outcome;
-                    if (!answers.TryGetValue(request.DedupeKey, out outcome))
+                    bool fresh = false;
+                    if (answers.TryGetValue(key, out outcome))
                     {
+                        summary.CacheHits++;
+                    }
+                    else if (onlyIds == null && state.Cache.TryGetValue(key, out var saved) && saved.Expires > now)
+                    {
+                        outcome = saved.ToOutcome();
+                        answers[key] = outcome;
+                        summary.CacheHits++;
+                    }
+                    else
+                    {
+                        if (!canLookUp)
+                        {
+                            Defer(record, summary, budget);
+                            continue;
+                        }
+
+                        if (o.AllowanceReserve > 0 && _api.LastUsage?.Remaining is long left && left <= o.AllowanceReserve)
+                        {
+                            summary.StoppedReason = "Stopped to keep " + o.AllowanceReserve + " requests of your ChapterDB allowance in reserve (set in the plugin's advanced settings).";
+                            summary.Deferred += queue.Count - index;
+                            break;
+                        }
+
                         try
                         {
                             summary.Lookups++;
+                            Pacing.Record(state.Budget);
                             outcome = await _api.MatchAsync(request, ct).ConfigureAwait(false);
-                            answers[request.DedupeKey] = outcome;
+                            answers[key] = outcome;
+                            fresh = true;
                         }
                         catch (ChapterDbAllowanceException ex)
                         {
                             summary.StoppedReason = ex.Message;
-                            state.PausedUntil = ex.ResetsAt;
+                            state.PausedUntil = ex.ResetsAt ?? now.AddDays(1);
                             state.PausedReason = ex.Message;
-                            summary.Deferred += videos.Count - index;
+                            summary.Deferred += queue.Count - index;
                             break;
                         }
                         catch (ChapterDbException ex)
@@ -250,7 +402,7 @@ namespace ChapterDB.Emby.Core.Sync
                             // Wrong key, wrong address or ChapterDB down: every other item would fail the same way.
                             summary.StoppedReason = ex.Message;
                             summary.Errors++;
-                            summary.Deferred += videos.Count - index - 1;
+                            summary.Deferred += queue.Count - index - 1;
                             record.Message = ex.Message;
                             break;
                         }
@@ -259,7 +411,7 @@ namespace ChapterDB.Emby.Core.Sync
                     record.LastChecked = now;
                     try
                     {
-                        Handle(video, record, current, outcome, o, summary, now);
+                        Handle(video, record, c.Current, outcome, o, summary, now);
                     }
                     catch (Exception ex)
                     {
@@ -267,9 +419,24 @@ namespace ChapterDB.Emby.Core.Sync
                         record.NextCheck = now.AddDays(1);
                     }
 
-                    if (index % 25 == 24)
+                    if (fresh && (outcome.Kind == MatchOutcomeKind.Found || outcome.Kind == MatchOutcomeKind.NoMatch))
                     {
+                        // Other items with the same file reuse this answer until it is due for a re-check.
+                        var expires = record.NextCheck ?? now.AddDays(1);
+                        state.Cache[key] = new CachedAnswer
+                        {
+                            Kind = outcome.Kind, Result = outcome.Result, NextCheckSeconds = outcome.NextCheckSeconds,
+                            Reason = outcome.Reason, FetchedAt = now, Expires = expires > now ? expires : now.AddDays(1),
+                        };
+                    }
+
+                    if (fresh && ++sinceSave >= 50 && saveClock.Elapsed >= TimeSpan.FromSeconds(10))
+                    {
+                        // Writes are journaled as they happen; this keeps the schedule and saved answers, so a crash
+                        // repeats only the last few dozen lookups.
                         SaveProgress(state, summary, requestsBefore);
+                        sinceSave = 0;
+                        saveClock.Restart();
                     }
                 }
 
@@ -293,19 +460,59 @@ namespace ChapterDB.Emby.Core.Sync
                 }
             }
 
-            if (lookupsCapped && summary.StoppedReason == null)
+            if (summary.Deferred > 0 && summary.StoppedReason == null)
             {
-                summary.StoppedReason = "Reached the limit of " + o.MaxLookupsPerRun + " lookups for one run; " + summary.Deferred + " items continue on the next run.";
+                summary.StoppedReason = "Used this run's share of lookups (" + summary.BudgetLimitedBy + "); "
+                    + summary.Deferred + " item(s) wait for the next runs, newest and unmatched first.";
             }
 
             summary.FinishedAt = _now();
             SaveProgress(state, summary, requestsBefore);
             progress?.Report(100);
             _log?.Info(string.Format(CultureInfo.InvariantCulture,
-                "Scan: {0} items, {1} lookups ({2} requests), {3} applied, {4} updated, {5} re-applied, {6} for review, {7} no match, {8} restored, {9} errors{10}",
+                "Scan: {0} items, {1} lookups ({2} requests, {11} answered from saved results), {3} applied, {4} updated, {5} re-applied, {6} for review, {7} no match, {8} restored, {9} errors{10}",
                 summary.Considered, summary.Lookups, summary.Requests, summary.Applied, summary.Updated, summary.Reapplied, summary.QueuedForReview,
-                summary.NoMatch, summary.Restored, summary.Errors, summary.StoppedReason == null ? string.Empty : ". Stopped: " + summary.StoppedReason));
+                summary.NoMatch, summary.Restored, summary.Errors, summary.StoppedReason == null ? string.Empty : ". Stopped: " + summary.StoppedReason,
+                summary.CacheHits));
             return summary;
+        }
+
+        private static string FileKey(LibraryVideo v)
+            => (v.Path ?? string.Empty) + "|" + v.Size.ToString(CultureInfo.InvariantCulture) + "|" + v.DateModifiedTicks.ToString(CultureInfo.InvariantCulture);
+
+        private static void Defer(ItemRecord record, RunSummary summary, RunBudget budget)
+        {
+            summary.Deferred++;
+            if (record.Status == ItemStatus.New)
+            {
+                record.Message = "Queued: waits for the next run's share of lookups" + (budget?.LimitedBy == null ? "." : " (" + budget.LimitedBy + ").");
+            }
+        }
+
+        /// <summary>
+        /// Asks ChapterDB how much allowance is left; GET /v1/keys/current doesn't count against it. ChapterDB's own
+        /// errors (bad key, used up, unreachable) are passed on, since every lookup would fail the same way.
+        /// </summary>
+        private async Task<UsageSnapshot> ProbeAsync(CancellationToken ct)
+        {
+            if (_api == null)
+            {
+                return null;
+            }
+
+            try
+            {
+                return await _api.RefreshUsageAsync(ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is OperationCanceledException || ex is ChapterDbException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _log?.Warn("Couldn't read the ChapterDB allowance before the scan: " + ex.Message);
+                return null;
+            }
         }
 
         private void SaveProgress(PluginState state, RunSummary summary, int requestsBefore)
@@ -353,13 +560,21 @@ namespace ChapterDB.Emby.Core.Sync
                 return;
             }
 
-            bool auto = o.Mode == ApplyMode.FillEmptyExact && result.IsExactOrConfirmed;
-            var safePlan = ChapterPlanner.BuildPlan(current, record, result, video.RunTimeTicks, o, includeForeign: false);
+            // Automatic writes: exact or confirmed matches, into groups the item has none of. A new revision of the set
+            // the plugin already applied also updates its own, unedited entries when it is a verified correction and
+            // automatic corrections are on. Everything else (a different set, an unverified or approximate
+            // correction, entries someone edited since) waits for the administrator.
+            bool exact = result.IsExactOrConfirmed;
+            bool differentSet = record.Owned.Count > 0 && record.ChapterSetId != result.ChapterSetId;
+            bool newRevision = record.Owned.Count > 0 && (differentSet || record.Revision != result.SourceRevision);
+            bool auto = o.Mode == ApplyMode.FillEmptyExact && exact && !differentSet;
+            bool correctionOk = auto && o.AutoCorrections && result.SetStatus == "verified";
+            var safePlan = ChapterPlanner.BuildPlan(current, record, result, video.RunTimeTicks, o, includeForeign: false, includeOwned: correctionOk);
             bool applied = false;
             if (auto && safePlan.HasEffect)
             {
                 bool update = safePlan.Changes.Any(c => c.Before == GroupState.Owned && !c.Unchanged);
-                if (!Write(video, record, current, safePlan, result))
+                if (!Write(video, record, current, safePlan, result, update ? "Corrected" : "Added"))
                 {
                     summary.Errors++;
                     record.NextCheck = now.AddDays(1);
@@ -376,20 +591,27 @@ namespace ChapterDB.Emby.Core.Sync
                     summary.Applied++;
                 }
 
-                record.Message = (update ? "Updated: " : "Added: ") + safePlan.Summary() + Notes(safePlan) + ".";
+                record.Message = (update ? "Corrected to ChapterDB revision " + result.SourceRevision + ": " : "Added: ") + safePlan.Summary() + Notes(safePlan) + ".";
                 current = _library.GetChapters(video.Id) ?? new List<ChapterEntry>();
             }
 
-            // What's left needs the administrator: lower-confidence matches, or (when offered) replacements.
-            var reviewPlan = ChapterPlanner.BuildPlan(current, record, result, video.RunTimeTicks, o, includeForeign: o.OfferReplacements);
-            bool needsReview = reviewPlan.HasEffect && (!auto || reviewPlan.HasForeign);
-            if (needsReview)
+            // What's left needs the administrator: lower-confidence matches, corrections that can't be applied on
+            // their own, entries edited after the plugin wrote them (only when ChapterDB has something new for
+            // them) and, when offered, replacements of the item's own entries.
+            var edited = newRevision ? ChapterPlanner.EditedGroups(current, record) : new List<string>();
+            var reviewPlan = ChapterPlanner.BuildPlan(current, record, result, video.RunTimeTicks, o, includeForeign: o.OfferReplacements, includeOwned: true, foreignGroups: edited);
+            if (reviewPlan.HasEffect)
             {
                 record.Suggestion = result;
                 record.Status = ItemStatus.Review;
                 record.Confidence = result.Confidence;
+                string why = edited.Any(g => reviewPlan.Changes.Any(c => c.Group == g && !c.Unchanged))
+                    ? "ChapterDB revised entries you edited"
+                    : differentSet ? "ChapterDB now matches a different chapter set"
+                    : newRevision && reviewPlan.Changes.Any(c => c.Before == GroupState.Owned && !c.Unchanged) ? (o.AutoCorrections ? "correction that isn't verified or exact" : "automatic corrections are off")
+                    : ConfidenceLabel(result);
                 record.Message = (applied ? record.Message + " " : string.Empty) + "Waiting for review: " + reviewPlan.Summary()
-                    + " (" + ConfidenceLabel(result) + ")" + Notes(reviewPlan) + ".";
+                    + " (" + why + ")" + Notes(reviewPlan) + ".";
                 record.NextCheck = now.AddDays(o.ReviewRecheckDays);
                 summary.QueuedForReview++;
                 return;
@@ -404,13 +626,26 @@ namespace ChapterDB.Emby.Core.Sync
                     record.Message = "Up to date with ChapterDB.";
                 }
 
-                record.NextCheck = now.AddDays(o.AppliedRecheckDays);
+                record.NextCheck = NextAppliedCheck(outcome, o, now);
                 return;
             }
 
             record.Status = ItemStatus.HasOwnData;
             record.Message = "ChapterDB's set adds nothing this plugin is set to write" + Notes(safePlan) + ".";
-            record.NextCheck = now.AddDays(o.AppliedRecheckDays);
+            record.NextCheck = NextAppliedCheck(outcome, o, now);
+        }
+
+        /// <summary>The server's Next-Check hint, if any, kept between 1 day and the configured re-check interval.</summary>
+        private static DateTimeOffset NextAppliedCheck(MatchOutcome outcome, SyncOptions o, DateTimeOffset now)
+        {
+            var max = TimeSpan.FromDays(Math.Max(1, o.AppliedRecheckDays));
+            if (outcome.NextCheckSeconds is long secs && secs > 0)
+            {
+                var hint = TimeSpan.FromSeconds(Math.Min(secs, (long)max.TotalSeconds));
+                return now + (hint < TimeSpan.FromDays(1) ? TimeSpan.FromDays(1) : hint);
+            }
+
+            return now + max;
         }
 
         private void HandleNoMatch(LibraryVideo video, ItemRecord record, List<ChapterEntry> current, MatchOutcome outcome, SyncOptions o, RunSummary summary, DateTimeOffset now)
@@ -427,12 +662,29 @@ namespace ChapterDB.Emby.Core.Sync
             if (ownedNow.Count > 0 && o.RestoreOnRetraction && o.Mode != ApplyMode.ReviewEverything && record.Original != null && IsWithdrawal(outcome.Reason))
             {
                 // ChapterDB withdrew what the plugin applied and nobody edited it since: put back what was there.
-                _library.SaveChapters(video.Id, ChapterPlanner.RestoreGroups(current, record.Original, ownedNow));
+                var restored = ChapterPlanner.RestoreGroups(current, record.Original, ownedNow);
+                var entry = Snapshot(record, current, "Withdrawn", ownedNow, "ChapterDB withdrew the set; previous entries restored");
+                if (!Commit(record, () => _library.SaveChapters(video.Id, restored), entry, () =>
+                {
+                    foreach (var g in ownedNow)
+                    {
+                        record.Owned.Remove(g);
+                    }
+
+                    if (record.Owned.Count == 0)
+                    {
+                        record.AppliedResult = null;
+                    }
+
+                    record.Status = ItemStatus.Restored;
+                    record.Message = "ChapterDB withdrew the chapters applied earlier; the previous chapters were restored.";
+                }))
+                {
+                    summary.Errors++;
+                    return;
+                }
+
                 _log?.Info("ChapterDB withdrew the set for item " + video.Id + "; restored its previous chapters.");
-                record.Owned.Clear();
-                record.AppliedResult = null;
-                record.Status = ItemStatus.Restored;
-                record.Message = "ChapterDB withdrew the chapters applied earlier; the previous chapters were restored.";
                 summary.Restored++;
                 return;
             }
@@ -453,54 +705,87 @@ namespace ChapterDB.Emby.Core.Sync
             => string.IsNullOrEmpty(reason) || reason == "NO_CHAPTER_DATA" || reason == "RELEASE_NOT_FOUND"
                || reason == "TITLE_NOT_FOUND" || reason == "EPISODE_NOT_FOUND";
 
-        private bool Write(LibraryVideo video, ItemRecord record, List<ChapterEntry> current, Plan plan, MatchResult result)
+        private bool Write(LibraryVideo video, ItemRecord record, List<ChapterEntry> current, Plan plan, MatchResult result, string action)
         {
             var merged = ChapterPlanner.Merge(current, plan);
+            var changed = plan.Changes.Where(c => !c.Unchanged).ToList();
+            var entry = Snapshot(record, current, action, changed.Select(c => c.Group).ToList(), plan.Summary());
+            entry.SetId = result.ChapterSetId;
+            entry.Revision = result.SourceRevision;
+            return Commit(record, () => _library.SaveChapters(video.Id, merged), entry, () =>
+            {
+                if (record.Original == null)
+                {
+                    // The item's list before the plugin's first write: "Restore original" always goes back to this.
+                    // Later changes are undone step by step from the history.
+                    record.Original = current.Select(e => e.Clone()).ToList();
+                }
+
+                foreach (var c in changed)
+                {
+                    record.Owned[c.Group] = Digest.Of(c.Proposed);
+                }
+
+                record.AppliedResult = result;
+                record.ChapterSetId = result.ChapterSetId;
+                record.Revision = result.SourceRevision;
+                record.Confidence = result.Confidence;
+                record.AppliedAt = _now();
+                record.Status = ItemStatus.Applied;
+            });
+        }
+
+        private HistoryEntry Snapshot(ItemRecord record, List<ChapterEntry> current, string action, List<string> groups, string summary) => new HistoryEntry
+        {
+            At = _now(),
+            Action = action,
+            SetId = record.ChapterSetId,
+            Revision = record.Revision,
+            Summary = summary,
+            Groups = groups,
+            Before = current.Select(e => e.Clone()).ToList(),
+            OwnedBefore = new Dictionary<string, string>(record.Owned),
+            SetIdBefore = record.ChapterSetId,
+            RevisionBefore = record.Revision,
+            AppliedBefore = record.AppliedResult,
+        };
+
+        /// <summary>
+        /// Applies <paramref name="change"/> to the record, journals it (with its history entry) and only then changes
+        /// Emby's list, so a crash in between can't leave a changed item without its backup. If Emby refuses the
+        /// save, the record goes back to what it was and that is journaled too.
+        /// </summary>
+        private bool Commit(ItemRecord record, Action save, HistoryEntry entry, Action change)
+        {
             var before = ItemRecord.FromJson(JsonText.Parse(JsonText.Write(record.ToJson())));
-            if (record.Original == null || plan.HasForeign)
-            {
-                // Backup before the first write, and again before an approved replacement of entries the
-                // plugin didn't write (someone's edits), so restore brings back exactly what was replaced.
-                record.Original = current.Select(e => e.Clone()).ToList();
-            }
-
-            foreach (var c in plan.Changes.Where(c => !c.Unchanged))
-            {
-                record.Owned[c.Group] = Digest.Of(c.Proposed);
-            }
-
-            record.AppliedResult = result;
-            record.ChapterSetId = result.ChapterSetId;
-            record.Revision = result.SourceRevision;
-            record.Confidence = result.Confidence;
-            record.AppliedAt = _now();
-            record.Status = ItemStatus.Applied;
-
+            change();
+            record.AddHistory(entry);
             try
             {
-                // The backup and ownership reach disk before Emby's chapters change, so a crash in
-                // between can't leave a changed item without its restore copy.
                 _store.Journal(record);
-                _library.SaveChapters(video.Id, merged);
+                save();
             }
             catch (Exception ex)
             {
                 record.Owned = before.Owned;
+                record.Original = before.Original;
                 record.AppliedResult = before.AppliedResult;
                 record.ChapterSetId = before.ChapterSetId;
                 record.Revision = before.Revision;
                 record.Confidence = before.Confidence;
                 record.AppliedAt = before.AppliedAt;
+                record.DismissedKey = before.DismissedKey;
+                record.History = before.History;
                 record.Status = ItemStatus.Error;
                 record.Message = "Emby refused to save chapters: " + ex.Message;
-                _log?.Warn("Saving chapters for item " + video.Id + " failed: " + ex.Message);
+                _log?.Warn("Saving chapters for item " + record.Id + " failed: " + ex.Message);
                 try
                 {
                     _store.Journal(record); // a later line wins on replay, so a crash now can't resurrect the failed write
                 }
                 catch (Exception journalEx)
                 {
-                    _log?.Warn("Couldn't record the failed save for item " + video.Id + ": " + journalEx.Message);
+                    _log?.Warn("Couldn't record the failed save for item " + record.Id + ": " + journalEx.Message);
                 }
 
                 return false;
@@ -570,20 +855,20 @@ namespace ChapterDB.Emby.Core.Sync
                 }
 
                 var current = _library.GetChapters(id) ?? new List<ChapterEntry>();
-                var plan = ChapterPlanner.BuildPlan(current, record, record.Suggestion, video.RunTimeTicks, o, includeForeign: true);
+                var plan = ReviewPlan(current, record, record.Suggestion, video.RunTimeTicks, o);
                 if (!plan.HasEffect)
                 {
                     record.Suggestion = null;
                     return Result(true, "Nothing to change.");
                 }
 
-                if (!Write(video, record, current, plan, record.Suggestion))
+                if (!Write(video, record, current, plan, record.Suggestion, "Approved"))
                 {
                     return Result(false, record.Message);
                 }
 
                 record.Suggestion = null;
-                record.Message = "Applied after review: " + plan.Summary() + ". The previous list is kept for restore.";
+                record.Message = "Applied after review: " + plan.Summary() + ". You can undo it from the item's history.";
                 record.NextCheck = _now().AddDays(o.AppliedRecheckDays);
                 return Result(true, record.Message);
             });
@@ -656,24 +941,110 @@ namespace ChapterDB.Emby.Core.Sync
                 return Result(false, "Changed since the plugin wrote to it; left as is (use a forced restore to put the original back anyway).");
             }
 
-            _library.SaveChapters(record.Id, ChapterPlanner.RestoreGroups(current, record.Original, groups));
-            foreach (var g in groups)
+            var restored = ChapterPlanner.RestoreGroups(current, record.Original, groups);
+            var entry = Snapshot(record, current, "Restored", groups, "Original " + string.Join(" and ", groups.Select(Group.Label)) + " put back");
+            bool ok = Commit(record, () => _library.SaveChapters(record.Id, restored), entry, () =>
             {
-                record.Owned.Remove(g);
-            }
+                foreach (var g in groups)
+                {
+                    record.Owned.Remove(g);
+                }
 
-            if (record.Owned.Count == 0)
-            {
-                // Don't re-apply the same set on the next scan: the administrator chose to remove it.
-                record.DismissedKey = record.ChapterSetId + ":" + record.Revision;
-                record.AppliedResult = null;
-                record.Original = null;
-                record.Status = ItemStatus.Restored;
-            }
+                if (record.Owned.Count == 0)
+                {
+                    // Don't re-apply the same set on the next scan: the administrator chose to remove it.
+                    record.DismissedKey = record.ChapterSetId + ":" + record.Revision;
+                    record.AppliedResult = null;
+                    record.Original = null;
+                    record.Status = ItemStatus.Restored;
+                }
 
-            record.Message = "Restored the previous " + string.Join(" and ", groups.Select(Group.Label)) + ".";
-            return Result(true, record.Message);
+                record.Message = "Restored the original " + string.Join(" and ", groups.Select(Group.Label)) + ".";
+            });
+            return Result(ok, record.Message);
         }
+
+        /// <summary>
+        /// Undoes the plugin's most recent change to the item that hasn't been undone yet: the groups it changed go back
+        /// to exactly what they were just before it (including someone's edits an approved replacement overwrote).
+        /// Without <paramref name="force"/>, groups changed again since are left alone.
+        /// </summary>
+        public ActionResult Undo(long id, bool force)
+        {
+            return WithState(state =>
+            {
+                if (!state.Items.TryGetValue(id, out var record))
+                {
+                    return Result(false, "The plugin hasn't changed this item.");
+                }
+
+                var last = record.History.LastOrDefault(h => !h.Reverted && h.Action != "Undone");
+                if (last == null || !last.IsWrite)
+                {
+                    return Result(false, last == null ? "Nothing to undo." : "The last change was a restore; use Restore original or wait for the next sync.");
+                }
+
+                var current = _library.GetChapters(id);
+                if (current == null)
+                {
+                    return Result(false, "The item is no longer in the library.");
+                }
+
+                if (!force && last.Groups.Any(g => ChapterPlanner.StateOf(g, current, record) == GroupState.Foreign))
+                {
+                    return Result(false, "Changed since the plugin wrote to it; left as is (use a forced undo to go back anyway).");
+                }
+
+                var back = ChapterPlanner.RestoreGroups(current, last.Before, last.Groups);
+                var entry = Snapshot(record, current, "Undone", last.Groups, "Undid: " + last.Action + " " + last.Summary);
+                bool ok = Commit(record, () => _library.SaveChapters(id, back), entry, () =>
+                {
+                    last.Reverted = true;
+                    foreach (var g in last.Groups)
+                    {
+                        if (last.OwnedBefore.TryGetValue(g, out var d))
+                        {
+                            record.Owned[g] = d;
+                        }
+                        else
+                        {
+                            record.Owned.Remove(g);
+                        }
+                    }
+
+                    // Don't apply the undone revision again on the next scan; a newer one is offered normally.
+                    record.DismissedKey = last.SetId + ":" + last.Revision;
+                    record.AppliedResult = last.AppliedBefore;
+                    record.ChapterSetId = last.SetIdBefore;
+                    record.Revision = last.RevisionBefore;
+                    record.Suggestion = null;
+                    if (record.Owned.Count == 0)
+                    {
+                        record.AppliedResult = null;
+                        record.Original = null;
+                        record.Status = ItemStatus.Restored;
+                    }
+                    else
+                    {
+                        record.Status = ItemStatus.Applied;
+                    }
+
+                    record.Message = "Undid the " + last.Action.ToLowerInvariant() + " change of " + last.At.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + ".";
+                });
+                return Result(ok, record.Message);
+            });
+        }
+
+        /// <summary>The item's change history, newest first, for the history dialog.</summary>
+        public List<HistoryEntry> History(long id)
+        {
+            var state = _store.Load();
+            return state.Items.TryGetValue(id, out var r) ? Enumerable.Reverse(r.History).ToList() : new List<HistoryEntry>();
+        }
+
+        private static Plan ReviewPlan(List<ChapterEntry> current, ItemRecord record, MatchResult suggestion, long? runTimeTicks, SyncOptions o)
+            => ChapterPlanner.BuildPlan(current, record, suggestion, runTimeTicks, o, includeForeign: o.OfferReplacements, includeOwned: true,
+                foreignGroups: ChapterPlanner.EditedGroups(current, record));
 
         /// <summary>A text preview of what applying the waiting suggestion would do, for the review dialog.</summary>
         public string Preview(long id, SyncOptions o)
@@ -686,7 +1057,7 @@ namespace ChapterDB.Emby.Core.Sync
 
             var video = _library.GetVideo(id);
             var current = _library.GetChapters(id) ?? new List<ChapterEntry>();
-            var plan = ChapterPlanner.BuildPlan(current, record, record.Suggestion, video?.RunTimeTicks, o, includeForeign: true);
+            var plan = ReviewPlan(current, record, record.Suggestion, video?.RunTimeTicks, o);
             var lines = new List<string>
             {
                 (record.DisplayName ?? ("Item " + id)) + " - " + ConfidenceLabel(record.Suggestion) + ", ChapterDB set " + record.Suggestion.ChapterSetId + " rev " + record.Suggestion.SourceRevision,
@@ -694,7 +1065,7 @@ namespace ChapterDB.Emby.Core.Sync
             foreach (var c in plan.Changes.Where(c => !c.Unchanged))
             {
                 lines.Add(string.Empty);
-                lines.Add(char.ToUpperInvariant(Group.Label(c.Group)[0]) + Group.Label(c.Group).Substring(1) + (c.Before == GroupState.Foreign ? " - REPLACES the item's current ones:" : c.Before == GroupState.Owned ? " - updates the plugin's earlier version:" : " - added (the item has none):"));
+                lines.Add(char.ToUpperInvariant(Group.Label(c.Group)[0]) + Group.Label(c.Group).Substring(1) + (c.Before == GroupState.Foreign && record.Owned.ContainsKey(c.Group) ? " - REPLACES your edits of the plugin's earlier version:" : c.Before == GroupState.Foreign ? " - REPLACES the item's current ones:" : c.Before == GroupState.Owned ? " - updates the plugin's earlier version:" : " - added (the item has none):"));
                 if (c.Existing.Count > 0)
                 {
                     lines.Add("  Now:      " + string.Join(", ", c.Existing.Select(Format)));
@@ -710,7 +1081,7 @@ namespace ChapterDB.Emby.Core.Sync
             }
 
             lines.Add(string.Empty);
-            lines.Add("Entries of other kinds are kept. The current list is saved first, so you can restore it later.");
+            lines.Add("Entries of other kinds are kept. The current list is saved in the item's history first, so you can undo this later.");
             return string.Join("\n", lines);
         }
 

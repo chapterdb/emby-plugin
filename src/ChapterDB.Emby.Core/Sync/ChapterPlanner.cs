@@ -198,10 +198,12 @@ namespace ChapterDB.Emby.Core.Sync
 
         /// <summary>
         /// Plans the change for the enabled groups. With <paramref name="includeForeign"/> false, groups the
-        /// item already has from elsewhere are left out (kept as they are).
+        /// item already has from elsewhere are left out (kept as they are), except those named in
+        /// <paramref name="foreignGroups"/>. With <paramref name="includeOwned"/> false, the plugin's own earlier
+        /// entries are left out too (so a correction can wait for review).
         /// </summary>
         public static Plan BuildPlan(IList<ChapterEntry> current, ItemRecord record, MatchResult result, long? runTimeTicks,
-            SyncOptions o, bool includeForeign)
+            SyncOptions o, bool includeForeign, bool includeOwned = true, ICollection<string> foreignGroups = null)
         {
             var converted = Convert(result, runTimeTicks, out int unsupported, out int dropped);
             var plan = new Plan { UnsupportedSegments = unsupported, DroppedPoints = dropped };
@@ -214,7 +216,12 @@ namespace ChapterDB.Emby.Core.Sync
                 }
 
                 var state = StateOf(g, current, record);
-                if (state == GroupState.Foreign && !includeForeign)
+                if (state == GroupState.Foreign && !includeForeign && (foreignGroups == null || !foreignGroups.Contains(g)))
+                {
+                    continue;
+                }
+
+                if (state == GroupState.Owned && !includeOwned)
                 {
                     continue;
                 }
@@ -262,6 +269,10 @@ namespace ChapterDB.Emby.Core.Sync
             var back = (original ?? new List<ChapterEntry>()).Where(e => groups.Contains(Group.Of(e.MarkerType) ?? "\0")).Select(e => e.Clone());
             return Sort(kept.Concat(back).ToList());
         }
+
+        /// <summary>Groups the plugin wrote that someone changed since (the item's entries no longer match what it wrote).</summary>
+        public static List<string> EditedGroups(IList<ChapterEntry> current, ItemRecord record)
+            => record.Owned.Keys.Where(g => StateOf(g, current, record) == GroupState.Foreign).ToList();
 
         public static List<ChapterEntry> Sort(List<ChapterEntry> list)
             => list.OrderBy(e => e.StartTicks).ThenBy(e => e.MarkerType == Marker.Chapter ? 0 : 1).ThenBy(e => e.MarkerType).ToList();

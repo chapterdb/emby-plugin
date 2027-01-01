@@ -68,6 +68,21 @@ internal sealed class FakeApi : IMatchApi
 
         return Task.FromResult(Responder!(request));
     }
+
+    public int Probes { get; private set; }
+
+    public Exception? ProbeThrow { get; set; }
+
+    public Task<UsageSnapshot?> RefreshUsageAsync(CancellationToken ct)
+    {
+        Probes++;
+        if (ProbeThrow != null)
+        {
+            throw ProbeThrow;
+        }
+
+        return Task.FromResult(LastUsage);
+    }
 }
 
 internal sealed class ListLog : ISyncLog
@@ -83,7 +98,7 @@ internal static class Sets
 {
     public static MatchResult Named(string confidence = "exact", long setId = 7, int rev = 1, bool intro = false, bool credits = false, bool recap = false)
     {
-        var r = new MatchResult { Match = confidence == "exact" ? "exact" : "runtime", Confidence = confidence, ChapterSetId = setId, SourceRevision = rev, Content = "descriptive" };
+        var r = new MatchResult { Match = confidence == "exact" ? "exact" : "runtime", Confidence = confidence, ChapterSetId = setId, SourceRevision = rev, Content = "descriptive", SetStatus = "verified" };
         r.Chapters.Add(new MatchedChapter { StartMs = 0, Name = "Opening", Kind = "chapter" });
         r.Chapters.Add(new MatchedChapter { StartMs = 600_000, Name = "The Heist", Kind = "chapter" });
         r.Chapters.Add(new MatchedChapter { StartMs = 3_000_000, Name = "Finale", Kind = "chapter" });

@@ -56,7 +56,16 @@ namespace ChapterDB.Emby.Core.Sync
         /// <summary>When ChapterDB withdraws a set the plugin applied (and nobody edited it since), put back what was there before.</summary>
         public bool RestoreOnRetraction { get; set; } = true;
 
-        public int AppliedRecheckDays { get; set; } = 30;
+        public int AppliedRecheckDays { get; set; } = 60;
+
+        /// <summary>Update the plugin's own, unedited entries when ChapterDB publishes a verified correction.</summary>
+        public bool AutoCorrections { get; set; } = true;
+
+        /// <summary>Lookups this server may make per billing window; 0 = the account's allowance.</summary>
+        public int MonthlyBudget { get; set; }
+
+        /// <summary>Spread lookups evenly over the days left until the allowance resets.</summary>
+        public bool SpreadEvenly { get; set; } = true;
 
         public int ReviewRecheckDays { get; set; } = 7;
 

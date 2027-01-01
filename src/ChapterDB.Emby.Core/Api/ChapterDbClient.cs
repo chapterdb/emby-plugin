@@ -175,6 +175,15 @@ namespace ChapterDB.Emby.Core.Api
         }
 
         /// <summary>GET /v1/keys/current: who the key belongs to and its scopes. Used by "Test connection".</summary>
+        /// <summary>Reads the allowance from the rate headers of GET /v1/keys/current, which costs nothing.</summary>
+        public async Task<UsageSnapshot> RefreshUsageAsync(CancellationToken ct)
+        {
+            RequireKey();
+            var (status, _, _) = await SendAsync(HttpMethod.Get, "v1/keys/current", null, ct).ConfigureAwait(false);
+            EnsureOk(status);
+            return LastUsage;
+        }
+
         public async Task<KeyInfo> CheckKeyAsync(CancellationToken ct)
         {
             RequireKey();
