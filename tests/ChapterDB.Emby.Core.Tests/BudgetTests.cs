@@ -480,7 +480,7 @@ public sealed class BudgetTests : IDisposable
         await Engine().RunAsync(Opts(), null, default);
 
         var after = new StateStore(crashed!).Load();
-        Assert.True(after.Budget.UsedToday >= 5);
+        Assert.Equal(6, after.Budget.UsedToday); // the one in flight is counted too
         Assert.Equal(5, after.Items.Values.Count(r => r.LastChecked != null)); // and those items aren't looked up again
     }
 
@@ -524,5 +524,27 @@ public sealed class BudgetTests : IDisposable
         Assert.Null(record.PendingBefore);
         Assert.Equal(ItemStatus.Applied, record.Status);
         Assert.NotEmpty(record.Owned);
+    }
+
+    [Fact]
+    public async Task WriteInterruptedAfterEmbySavedKeepsItsBackupEvenIfEditedSince()
+    {
+        _lib.Chapters[1] = new List<ChapterEntry> { new() { StartTicks = 0, Name = "Mine", MarkerType = Marker.IntroStart } };
+        _lib.Add(1);
+        _api.Responder = _ => Sets.Found(Sets.Named());
+        string? crashed = null;
+        _lib.OnSave = _ => crashed ??= Snapshot();
+        await Engine().RunAsync(Opts(), null, default); // saved; state file not updated
+        _lib.OnSave = null;
+        _lib.Chapters[1].Add(new ChapterEntry { StartTicks = 5 * TimeSpan.TicksPerMinute, Name = "Added later", MarkerType = Marker.Chapter });
+
+        var store = new StateStore(crashed!);
+        var engine = new SyncEngine(_lib, _api, store, new ListLog(), () => _now, path => "hash-" + path);
+        Assert.True(engine.Undo(1, force: true).Ok); // the write is still known, with its backup
+
+        var record = store.Load().Items[1];
+        Assert.Null(record.PendingBefore);
+        Assert.NotNull(record.Original);
+        Assert.NotEmpty(record.History);
     }
 }

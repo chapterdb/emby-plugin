@@ -16,6 +16,9 @@ The released plugin (`ChapterDB.Emby.dll`) contains only this project's code. It
 | xunit | 2.9.2 | Apache-2.0 |
 | xunit.runner.visualstudio | 2.8.2 | Apache-2.0 |
 | Microsoft.NET.Test.Sdk | 17.11.1 | MIT |
+| playwright (npm, `test-env/ui` only, installed by the tester) | 1.57.0 | Apache-2.0 |
+
+The end-to-end environment in `test-env/` also uses Docker images of Emby Server (proprietary, pulled by the tester, never redistributed), Python and ffmpeg (installed by the tester, not included).
 
 ## Algorithms and data
 

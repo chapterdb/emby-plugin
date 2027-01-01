@@ -386,6 +386,7 @@ namespace ChapterDB.Emby.Core.Sync
                         {
                             summary.Lookups++;
                             Pacing.Record(state.Budget);
+                            _store.JournalBudget(state.Budget); // counted before it's spent: a crash can only over-count
                             outcome = await _api.MatchAsync(request, ct).ConfigureAwait(false);
                             answers[key] = outcome;
                             fresh = true;
@@ -780,15 +781,20 @@ namespace ChapterDB.Emby.Core.Sync
                 return;
             }
 
-            bool saved = (record.PendingAfter ?? new Dictionary<string, string>())
-                .All(kv => kv.Value == Digest.Of(current.Where(e => Group.Of(e.MarkerType) == kv.Key)));
+            Func<Dictionary<string, string>, bool> holds = d => d != null && d.Count > 0
+                && d.All(kv => kv.Value == Digest.Of(current.Where(e => Group.Of(e.MarkerType) == kv.Key)));
+            bool neverSaved = !holds(record.PendingAfter) && holds(record.PendingFrom);
             var before = record.PendingBefore;
             record.PendingBefore = null;
             record.PendingAfter = null;
-            if (!saved)
+            record.PendingFrom = null;
+            if (neverSaved)
             {
                 record.CopyFrom(before);
             }
+
+            // Otherwise the write went through (Emby has what it wrote, or something edited since): keep its
+            // backup, history and ownership; an edit since shows up as usual when the plugin compares digests.
         }
 
         /// <summary>
@@ -811,15 +817,18 @@ namespace ChapterDB.Emby.Core.Sync
             {
                 record.PendingBefore = before;
                 record.PendingAfter = new Dictionary<string, string>(entry.AfterDigests);
+                record.PendingFrom = entry.Groups.ToDictionary(g => g, g => Digest.Of(entry.Before.Where(e => Group.Of(e.MarkerType) == g)));
                 _store.Journal(record);
                 save();
                 record.PendingBefore = null; // saved: a crash from here on finds Emby's list matching, so nothing to settle
                 record.PendingAfter = null;
+                record.PendingFrom = null;
             }
             catch (Exception ex)
             {
                 record.PendingBefore = null;
                 record.PendingAfter = null;
+                record.PendingFrom = null;
                 record.Owned = before.Owned;
                 record.Original = before.Original;
                 record.AppliedResult = before.AppliedResult;

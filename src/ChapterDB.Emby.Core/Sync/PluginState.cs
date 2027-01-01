@@ -92,6 +92,9 @@ namespace ChapterDB.Emby.Core.Sync
 
         public Dictionary<string, string> PendingAfter { get; set; }
 
+        /// <summary>What the changed groups held before the in-flight write (only if Emby still has this, it never saved).</summary>
+        public Dictionary<string, string> PendingFrom { get; set; }
+
         /// <summary>Copies every stored field from <paramref name="other"/> (used to undo an interrupted write).</summary>
         public void CopyFrom(ItemRecord other)
         {
@@ -151,6 +154,7 @@ namespace ChapterDB.Emby.Core.Sync
                 {
                     ["before"] = PendingBefore.ToJson(),
                     ["after"] = (PendingAfter ?? new Dictionary<string, string>()).ToDictionary(k => k.Key, k => (object)k.Value),
+                    ["from"] = (PendingFrom ?? new Dictionary<string, string>()).ToDictionary(k => k.Key, k => (object)k.Value),
                 };
             }
 
@@ -198,6 +202,8 @@ namespace ChapterDB.Emby.Core.Sync
             {
                 r.PendingBefore = FromJson(pb);
                 r.PendingAfter = (JsonGet.Obj(pending, "after") ?? new Dictionary<string, object>())
+                    .Where(kv => kv.Value is string).ToDictionary(kv => kv.Key, kv => (string)kv.Value);
+                r.PendingFrom = (JsonGet.Obj(pending, "from") ?? new Dictionary<string, object>())
                     .Where(kv => kv.Value is string).ToDictionary(kv => kv.Key, kv => (string)kv.Value);
             }
 
@@ -508,7 +514,24 @@ namespace ChapterDB.Emby.Core.Sync
         /// Appends an item record about to be applied. Records in the journal are newer than the state
         /// file (a full save empties the journal), so loading replays them over the saved state.
         /// </summary>
+        /// <summary>Appends only the lookup counters, before a paid lookup is sent.</summary>
+        public void JournalBudget(BudgetState budget)
+        {
+            Append(new Dictionary<string, object> { ["_budget"] = budget.ToJson() });
+        }
+
         public void Journal(ItemRecord record, BudgetState budget = null)
+        {
+            var line = record.ToJson();
+            if (budget != null)
+            {
+                line["_budget"] = budget.ToJson();
+            }
+
+            Append(line);
+        }
+
+        private void Append(Dictionary<string, object> line)
         {
             lock (_lock)
             {
@@ -521,12 +544,6 @@ namespace ChapterDB.Emby.Core.Sync
                 using (var f = new FileStream(JournalPath, FileMode.Append, FileAccess.Write, FileShare.Read))
                 using (var w = new StreamWriter(f))
                 {
-                    var line = record.ToJson();
-                    if (budget != null)
-                    {
-                        line["_budget"] = budget.ToJson();
-                    }
-
                     w.WriteLine(JsonText.Write(line));
                     w.Flush();
                     f.Flush(true);
