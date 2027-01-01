@@ -347,6 +347,51 @@ public sealed class SyncEngineTests : IDisposable
     }
 
     [Fact]
+    public async Task LargeLibraryIsSpreadOverRunsAndNeverLooksUpTheSameItemTwice()
+    {
+        // 20,000 synthetic items; 60% already have their own chapters.
+        const int total = 20_000;
+        for (int i = 1; i <= total; i++)
+        {
+            _lib.Add(i, tmdb: i);
+            if (i % 5 < 3)
+            {
+                _lib.Chapters[i] = new List<ChapterEntry>
+                {
+                    new() { StartTicks = 0, Name = "Own 1", MarkerType = Marker.Chapter },
+                    new() { StartTicks = 600_000_000, Name = "Own 2", MarkerType = Marker.Chapter },
+                };
+            }
+        }
+
+        _api.Responder = _ => Sets.Miss();
+        var opts = Opts(o => { o.WriteIntroMarkers = false; o.WriteCreditsMarkers = false; o.MaxLookupsPerRun = 500; });
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var runs = 0;
+        while (true)
+        {
+            var s = await Engine().RunAsync(opts, null, default);
+            runs++;
+            if (s.Deferred == 0)
+            {
+                break;
+            }
+
+            Assert.True(runs < 50);
+        }
+
+        Assert.Equal(total * 2 / 5, _api.Requests.Count); // only items without chapters
+        Assert.Equal(_api.Requests.Count, _api.Requests.Select(r => r.DedupeKey).Distinct().Count());
+        Assert.Equal(16, runs);
+        Assert.Equal(0, _lib.Saves);
+
+        var before = _api.Requests.Count;
+        await Engine().RunAsync(opts, null, default);
+        Assert.Equal(before, _api.Requests.Count); // nothing due the next day
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(60), "took " + sw.Elapsed);
+    }
+
+    [Fact]
     public async Task AllowanceReserveIsRespected()
     {
         for (int i = 1; i <= 5; i++)

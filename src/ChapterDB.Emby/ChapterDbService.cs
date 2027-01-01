@@ -17,7 +17,7 @@ namespace ChapterDB.Emby
     public sealed class ChapterDbService
     {
         // One client for the process: no redirects (the key must never follow one), no cookies, 30 s timeout.
-        private static readonly HttpClient Http = new HttpClient(ChapterDbClient.CreateHandler()) { Timeout = TimeSpan.FromSeconds(30) };
+        private static readonly HttpClient Http = new HttpClient(ChapterDbClient.CreateHandler()) { Timeout = TimeSpan.FromSeconds(30), MaxResponseContentBufferSize = ChapterDbClient.MaxResponseBytes };
 
         private readonly ILogger _logger;
 

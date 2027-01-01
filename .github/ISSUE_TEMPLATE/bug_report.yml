@@ -1,0 +1,47 @@
+name: Bug report
+description: Something in the ChapterDB Emby plugin doesn't work as described.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Please **don't** paste your API key, and remove anything private (file paths, server addresses) from logs. Security problems: see SECURITY.md instead.
+  - type: input
+    id: plugin
+    attributes:
+      label: Plugin version
+      description: Dashboard → Plugins → ChapterDB
+      placeholder: 0.1.0
+    validations:
+      required: true
+  - type: input
+    id: emby
+    attributes:
+      label: Emby Server version and platform
+      placeholder: 4.10.3.0 on Docker / Windows / Linux / Synology
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. …
+        2. …
+  - type: textarea
+    id: status
+    attributes:
+      label: Status tab
+      description: The "Last sync" line from ChapterDB → Status & restore, if relevant.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Log lines
+      description: Lines containing "ChapterDB" from Dashboard → Logs. Remove private details first.
+      render: text

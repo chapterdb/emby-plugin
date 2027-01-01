@@ -54,6 +54,14 @@ public class ClientTests
     }
 
     [Fact]
+    public async Task OversizedResponseIsRefused()
+    {
+        var h = new ScriptedHandler().Then(HttpStatusCode.OK, "{\"x\":\"" + new string('a', ChapterDbClient.MaxResponseBytes) + "\"}");
+        var ex = await Assert.ThrowsAsync<ChapterDbException>(() => Client(h).MatchAsync(Req(), default));
+        Assert.Contains("unexpectedly large", ex.Message);
+    }
+
+    [Fact]
     public async Task NoChaptersIsAMissWithTheServerHint()
     {
         var h = new ScriptedHandler().Then(HttpStatusCode.NotFound, """{"detail":"No chapters for this file"}""", ("X-ChapterDB-Next-Check", "604800"));

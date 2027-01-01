@@ -1,0 +1,24 @@
+name: Feature request
+description: Suggest an improvement to the ChapterDB Emby plugin.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: Describe the problem or situation, not only the solution.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help?
+  - type: input
+    id: emby
+    attributes:
+      label: Emby Server version
+      placeholder: 4.10.3.0
+  - type: markdown
+    attributes:
+      value: |
+        Requests about ChapterDB's data, accounts or allowances belong on chapterdb.net, not here.

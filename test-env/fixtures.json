@@ -1,0 +1,59 @@
+{
+ "items": [
+  {
+   "kind": "movie",
+   "name": "Synthetic Alpha",
+   "tmdb_id": 990001,
+   "hash": "37b0420edafe2d17",
+   "size": 3266648
+  },
+  {
+   "kind": "movie",
+   "name": "Synthetic Beta",
+   "tmdb_id": 990002,
+   "hash": "a7622f23cf1e09e4",
+   "size": 3265401
+  },
+  {
+   "kind": "movie",
+   "name": "Synthetic Gamma",
+   "tmdb_id": 990003,
+   "hash": "28fa77de3f2c4c2a",
+   "size": 3265602
+  },
+  {
+   "kind": "movie",
+   "name": "Synthetic Delta",
+   "tmdb_id": 990004,
+   "hash": "e014fbaf535efc3e",
+   "size": 3265424
+  },
+  {
+   "kind": "episode",
+   "name": "S01E01",
+   "tvdb_id": 990100,
+   "season": 1,
+   "episode": 1,
+   "hash": "2c6251de0f982032",
+   "size": 2717833
+  },
+  {
+   "kind": "episode",
+   "name": "S01E02",
+   "tvdb_id": 990100,
+   "season": 1,
+   "episode": 2,
+   "hash": "3271d348e1777b1f",
+   "size": 2718760
+  },
+  {
+   "kind": "episode",
+   "name": "S01E03",
+   "tvdb_id": 990100,
+   "season": 1,
+   "episode": 3,
+   "hash": "890068ec51a85082",
+   "size": 2717998
+  }
+ ]
+}

@@ -8,3 +8,8 @@ test-env/media/
 test-env/config*/
 *.zip
 TestResults/
+test-env/plugin/
+__pycache__/
+test-env/e2e-results-*.json
+test-env/lifecycle-results.txt
+dist/

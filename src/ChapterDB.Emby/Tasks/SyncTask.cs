@@ -28,7 +28,7 @@ namespace ChapterDB.Emby.Tasks
 
             if (string.IsNullOrEmpty(plugin.Service.Credentials.GetKey()))
             {
-                plugin.Logger.Info("ChapterDB: no API key set; nothing to do. Add a key on the plugin page.");
+                plugin.Logger.Info("No API key set; nothing to do. Add a key on the plugin page.");
                 progress.Report(100);
                 return;
             }

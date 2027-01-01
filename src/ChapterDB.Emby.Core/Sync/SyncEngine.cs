@@ -279,7 +279,7 @@ namespace ChapterDB.Emby.Core.Sync
             SaveProgress(state, summary, requestsBefore);
             progress?.Report(100);
             _log?.Info(string.Format(CultureInfo.InvariantCulture,
-                "ChapterDB scan: {0} items, {1} lookups ({2} requests), {3} applied, {4} updated, {5} re-applied, {6} for review, {7} no match, {8} restored, {9} errors{10}",
+                "Scan: {0} items, {1} lookups ({2} requests), {3} applied, {4} updated, {5} re-applied, {6} for review, {7} no match, {8} restored, {9} errors{10}",
                 summary.Considered, summary.Lookups, summary.Requests, summary.Applied, summary.Updated, summary.Reapplied, summary.QueuedForReview,
                 summary.NoMatch, summary.Restored, summary.Errors, summary.StoppedReason == null ? string.Empty : ". Stopped: " + summary.StoppedReason));
             return summary;

@@ -121,6 +121,7 @@ namespace ChapterDB.Emby.Storage
         private readonly string _path;
         private readonly object _lock = new object();
         private PluginSettings _cached;
+        private DateTime _cachedStamp;
 
         public SettingsStore(string path)
         {
@@ -131,8 +132,10 @@ namespace ChapterDB.Emby.Storage
         {
             lock (_lock)
             {
-                if (_cached == null)
+                var stamp = File.Exists(_path) ? File.GetLastWriteTimeUtc(_path) : DateTime.MinValue;
+                if (_cached == null || stamp != _cachedStamp)
                 {
+                    _cachedStamp = stamp; // picks up edits made to the file while the server runs
                     try
                     {
                         _cached = File.Exists(_path) ? PluginSettings.FromJson(File.ReadAllText(_path)) : new PluginSettings();
@@ -154,6 +157,7 @@ namespace ChapterDB.Emby.Storage
                 Directory.CreateDirectory(Path.GetDirectoryName(_path));
                 FileUtil.WriteAtomic(_path, settings.ToJson(), ownerOnly: false);
                 _cached = settings;
+                _cachedStamp = File.GetLastWriteTimeUtc(_path);
             }
         }
     }

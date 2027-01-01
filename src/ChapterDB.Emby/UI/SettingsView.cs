@@ -315,7 +315,7 @@ namespace ChapterDB.Emby.UI
             }
         }
 
-        private static readonly System.Net.Http.HttpClient TestHttp = new System.Net.Http.HttpClient(ChapterDbClient.CreateHandler()) { Timeout = TimeSpan.FromSeconds(15) };
+        private static readonly System.Net.Http.HttpClient TestHttp = new System.Net.Http.HttpClient(ChapterDbClient.CreateHandler()) { Timeout = TimeSpan.FromSeconds(15), MaxResponseContentBufferSize = ChapterDbClient.MaxResponseBytes };
 
         internal static string Allowance(UsageSnapshot u)
         {

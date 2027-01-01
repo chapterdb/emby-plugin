@@ -63,8 +63,8 @@ namespace ChapterDB.Emby.UI
                     Icon = IconNames.bookmarks,
                     IconMode = ItemListIconMode.SmallRegular,
                     Status = r.Suggestion.IsExactOrConfirmed ? ItemStatusUi.Succeeded : ItemStatusUi.Warning,
-                    Button1 = new ButtonItem("Preview") { Icon = IconNames.visibility, Data1 = "Preview", Data2 = id },
-                    Button2 = new ButtonItem("Dismiss") { Icon = IconNames.close, Data1 = "Dismiss", Data2 = id },
+                    Button1 = new ButtonItem("Preview") { Icon = IconNames.visibility, Data1 = "Preview:" + id, Data2 = id },
+                    Button2 = new ButtonItem("Dismiss") { Icon = IconNames.close, Data1 = "Dismiss:" + id, Data2 = id },
                 });
             }
 
@@ -75,7 +75,7 @@ namespace ChapterDB.Emby.UI
 
         public override Task<IPluginUIView> RunCommand(string itemId, string commandId, string data)
         {
-            long.TryParse(data, NumberStyles.Integer, CultureInfo.InvariantCulture, out var id);
+            var id = CommandId.Split(ref commandId, data);
             switch (commandId)
             {
                 case "Refresh":
@@ -104,7 +104,7 @@ namespace ChapterDB.Emby.UI
     {
         public override string EditorTitle => "Apply ChapterDB chapters?";
 
-        public override string EditorDescription => "Review the change below. OK applies it; the item's current list is saved first so it can be restored.";
+        public override string EditorDescription => "Review the change below. Apply writes it; the item's current list is saved first so it can be restored.";
 
         [DisplayName("What would change")]
         public GenericItemList Lines { get; set; } = new GenericItemList();
@@ -254,7 +254,7 @@ namespace ChapterDB.Emby.UI
                     Icon = IconNames.bookmark,
                     IconMode = ItemListIconMode.SmallRegular,
                     Status = ItemStatusUi.Succeeded,
-                    Button1 = new ButtonItem("Restore") { Icon = IconNames.restore, Data1 = "Restore", Data2 = id },
+                    Button1 = new ButtonItem("Restore") { Icon = IconNames.restore, Data1 = "Restore:" + id, Data2 = id },
                 });
             }
 
@@ -267,6 +267,7 @@ namespace ChapterDB.Emby.UI
         public override Task<IPluginUIView> RunCommand(string itemId, string commandId, string data)
         {
             var engine = _plugin.Service.CreateEngine();
+            var id = CommandId.Split(ref commandId, data);
             switch (commandId)
             {
                 case "Refresh":
@@ -284,7 +285,6 @@ namespace ChapterDB.Emby.UI
                     UI.Paused.StatusText = "Sync started. Press Refresh to see results.";
                     return Task.FromResult<IPluginUIView>(this);
                 case "Restore":
-                    long.TryParse(data, NumberStyles.Integer, CultureInfo.InvariantCulture, out var id);
                     Show(engine.Restore(id, force: false));
                     break;
                 case "RestoreAll":
@@ -306,6 +306,27 @@ namespace ChapterDB.Emby.UI
             UI.RestoreResult.Status = r.Ok ? ItemStatusUi.Succeeded : ItemStatusUi.Warning;
             UI.RestoreResult.StatusText = r.Message;
             _plugin.Logger.Info("ChapterDB restore: {0}", r.Message);
+        }
+    }
+
+    /// <summary>List buttons carry their item as "Command:123"; Emby passes only Data1 to RunCommand for list-item buttons.</summary>
+    internal static class CommandId
+    {
+        public static long Split(ref string commandId, string data)
+        {
+            long id = 0;
+            var i = commandId?.IndexOf(':') ?? -1;
+            if (i > 0)
+            {
+                long.TryParse(commandId.Substring(i + 1), NumberStyles.Integer, CultureInfo.InvariantCulture, out id);
+                commandId = commandId.Substring(0, i);
+            }
+            else
+            {
+                long.TryParse(data, NumberStyles.Integer, CultureInfo.InvariantCulture, out id);
+            }
+
+            return id;
         }
     }
 }

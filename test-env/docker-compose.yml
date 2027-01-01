@@ -1,0 +1,45 @@
+# Isolated Emby test environment for the ChapterDB plugin. Everything binds to 127.0.0.1.
+# The media folder is mounted READ-ONLY, so no test can change a media file.
+#   docker compose -p cdb-emby-test up -d mock emby410       (stable)
+#   docker compose -p cdb-emby-test --profile compat up -d   (4.8, 4.9, 4.11 beta too)
+# Stop and delete everything:  docker compose -p cdb-emby-test --profile compat down -v
+x-emby: &emby
+  environment: { UID: "1000", GID: "1000", TZ: "UTC" }
+  # Tests must never reach the real service: the production hostnames resolve to nowhere here.
+  extra_hosts: ["chapterdb.net:127.0.0.9", "www.chapterdb.net:127.0.0.9", "api.chapterdb.net:127.0.0.9"]
+  depends_on: [mock]
+  restart: "no"
+services:
+  mock:
+    image: python:3.12-alpine
+    container_name: cdb-emby-test-mock
+    command: ["python", "-u", "/mock/mock_chapterdb.py", "8000"]
+    volumes: ["./mock_chapterdb.py:/mock/mock_chapterdb.py:ro", "./fixtures.json:/mock/fixtures.json:ro"]
+    ports: ["127.0.0.1:18080:8000"]
+  emby410:
+    <<: *emby
+    image: emby/embyserver:4.10.3.0
+    container_name: cdb-emby-test-410
+    ports: ["127.0.0.1:18096:8096"]
+    volumes: ["./config-4.10:/config", "./media:/media:ro", "./plugin/ChapterDB.Emby.dll:/config/plugins/ChapterDB.Emby.dll:ro"]
+  emby48:
+    <<: *emby
+    profiles: [compat]
+    image: emby/embyserver:4.8.11.0
+    container_name: cdb-emby-test-48
+    ports: ["127.0.0.1:18097:8096"]
+    volumes: ["./config-4.8:/config", "./media:/media:ro", "./plugin/ChapterDB.Emby.dll:/config/plugins/ChapterDB.Emby.dll:ro"]
+  emby49:
+    <<: *emby
+    profiles: [compat]
+    image: emby/embyserver:4.9.1.90
+    container_name: cdb-emby-test-49
+    ports: ["127.0.0.1:18098:8096"]
+    volumes: ["./config-4.9:/config", "./media:/media:ro", "./plugin/ChapterDB.Emby.dll:/config/plugins/ChapterDB.Emby.dll:ro"]
+  emby411:
+    <<: *emby
+    profiles: [compat]
+    image: emby/embyserver:4.11.0.28
+    container_name: cdb-emby-test-411
+    ports: ["127.0.0.1:18099:8096"]
+    volumes: ["./config-4.11:/config", "./media:/media:ro", "./plugin/ChapterDB.Emby.dll:/config/plugins/ChapterDB.Emby.dll:ro"]

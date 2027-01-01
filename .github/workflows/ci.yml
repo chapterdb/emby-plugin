@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Version
+        id: v
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then v="${GITHUB_REF#refs/tags/v}"; else v="$(grep -oP '(?<=<Version>)[^<]+' Directory.Build.props)-ci.${GITHUB_RUN_NUMBER}"; fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+      - name: Test
+        run: dotnet test tests/ChapterDB.Emby.Core.Tests -c Release --logger "trx;LogFileName=results.trx"
+
+      - name: Build plugin
+        run: dotnet build src/ChapterDB.Emby -c Release -p:Version=${{ steps.v.outputs.version }}
+
+      - name: Check the release contains no Emby SDK assemblies
+        shell: bash
+        run: |
+          out=src/ChapterDB.Emby/bin/Release/netstandard2.0
+          ls "$out"
+          if ls "$out" | grep -viE '^ChapterDB\.Emby\.(dll|pdb|deps\.json)$'; then echo "Unexpected files in the build output"; exit 1; fi
+
+      - name: Package
+        shell: bash
+        run: tools/package.sh "${{ steps.v.outputs.version }}" src/ChapterDB.Emby/bin/Release/netstandard2.0/ChapterDB.Emby.dll dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chapterdb-emby-${{ steps.v.outputs.version }}
+          path: dist/*
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Create a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --draft --title "ChapterDB for Emby ${GITHUB_REF_NAME#v}" --notes "See CHANGELOG.md."

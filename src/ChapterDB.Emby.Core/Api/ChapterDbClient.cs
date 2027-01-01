@@ -299,7 +299,7 @@ namespace ChapterDB.Emby.Core.Api
                 {
                     var headers = ReadHeaders(response);
                     RecordUsage(headers);
-                    string body = response.Content == null ? string.Empty : await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+                    string body = await ReadBodyAsync(response, ct).ConfigureAwait(false);
                     int code = (int)response.StatusCode;
 
                     if (code == 401 || code == 403)
@@ -408,6 +408,40 @@ namespace ChapterDB.Emby.Core.Api
             }
 
             return headers.ContainsKey("retry-after") ? _now() + retryAfter : (DateTimeOffset?)null;
+        }
+
+        internal const int MaxResponseBytes = 4 * 1024 * 1024;
+
+        /// <summary>Reads the body as UTF-8, refusing anything larger than <see cref="MaxResponseBytes"/>.</summary>
+        private static async Task<string> ReadBodyAsync(HttpResponseMessage response, CancellationToken ct)
+        {
+            if (response.Content == null)
+            {
+                return string.Empty;
+            }
+
+            if (response.Content.Headers.ContentLength > MaxResponseBytes)
+            {
+                throw new ChapterDbException("ChapterDB sent an unexpectedly large response, so it was ignored.");
+            }
+
+            using (var stream = await response.Content.ReadAsStreamAsync().ConfigureAwait(false))
+            using (var buffer = new System.IO.MemoryStream())
+            {
+                var chunk = new byte[81920];
+                int read;
+                while ((read = await stream.ReadAsync(chunk, 0, chunk.Length, ct).ConfigureAwait(false)) > 0)
+                {
+                    if (buffer.Length + read > MaxResponseBytes)
+                    {
+                        throw new ChapterDbException("ChapterDB sent an unexpectedly large response, so it was ignored.");
+                    }
+
+                    buffer.Write(chunk, 0, read);
+                }
+
+                return System.Text.Encoding.UTF8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length);
+            }
         }
 
         private void RecordUsage(Dictionary<string, string> headers)
