@@ -4,9 +4,11 @@
     <LangVersion>9.0</LangVersion>
     <Nullable>disable</Nullable>
     <Deterministic>true</Deterministic>
+    <!-- No local paths in the binaries: the clone's folder is written as /_/, so any checkout builds the same DLL. -->
+    <PathMap>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)'))=/_/</PathMap>
     <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
     <Authors>ChapterDB contributors</Authors>
-    <Copyright>Copyright (c) 2026 ChapterDB contributors</Copyright>
+    <Copyright>Copyright (c) 2026-2027 ChapterDB contributors</Copyright>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
   </PropertyGroup>
 </Project>
