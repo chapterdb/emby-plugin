@@ -24,10 +24,10 @@ Emby Server
 4. **Re-apply without a lookup** if the plugin's own entries were removed (for example by "Replace all metadata").
 5. **Look up** only when the item is due (new, changed file, or scheduled re-check). The file's fingerprint is computed by reading 128 KB.
 6. **Decide**:
-   - exact or confirmed-compatible match + the group is empty → written (in the recommended mode);
+   - exact or confirmed-compatible match + the group is empty, or holds the plugin's own unedited entries from an older revision → written (in the recommended mode);
    - anything else (likely/possible matches, replacing foreign entries) → Review;
-   - no match → re-check later (1, 3, 7, 14, 30 days, or ChapterDB's hint).
-7. **Write** by merging: groups the plugin doesn't touch are kept entry for entry, chapter images at unchanged positions are kept, and the list before the first change is saved for restore.
+   - no match → re-check later (1, 3, 7, 14, 30 days, or ChapterDB's hint). If ChapterDB says the applied set is gone, the plugin's unedited entries are replaced by the earlier list; other miss reasons leave them alone.
+7. **Write** by merging: groups the plugin doesn't touch are kept entry for entry, chapter images at unchanged positions are kept, and the list before the first change (and before any approved replacement) is saved for restore.
 
 Recaps and previews are counted but not written: Emby has no marker type for them. Unknown marker types from newer Emby versions are kept untouched.
 
@@ -37,7 +37,8 @@ Recaps and previews are counted but not written: Emby has no marker type for the
 - Emby's own intro markers count as foreign, so they are never overwritten.
 - If someone edits an item after the plugin wrote to it, later ChapterDB revisions and restores leave it alone (restore can be forced).
 - A restored or dismissed item is not changed again until ChapterDB publishes a new revision.
-- Only one sync runs at a time. State is saved atomically with a backup copy.
+- Only one sync runs at a time; Review and restore actions wait up to 5 seconds for a running sync and otherwise ask you to retry.
+- The backup and ownership of each change are appended to a journal on disk before Emby's chapters change. The state file is replaced atomically with a backup copy; a corrupt file is set aside and never copied over the backup, and an unreadable one stops the sync instead of starting from scratch.
 
 ## API usage
 

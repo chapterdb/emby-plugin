@@ -186,11 +186,17 @@ public class ClientTests
     [InlineData("chapterdb.net", "https://chapterdb.net/")]
     [InlineData("http://localhost:8000/", "http://localhost:8000/")]
     [InlineData(" https://chapterdb.net/api ", "https://chapterdb.net/api/")]
+    [InlineData("http://mock:8000", "http://mock:8000/")]
+    [InlineData("http://192.168.1.20:8000", "http://192.168.1.20:8000/")]
+    [InlineData("http://nas.local", "http://nas.local/")]
     public void NormalizesAddresses(string input, string expected)
         => Assert.Equal(expected, ChapterDbClient.NormalizeBaseUrl(input).ToString());
 
     [Theory]
     [InlineData("ftp://x")]
+    [InlineData("http://chapterdb.net")]
+    [InlineData("http://8.8.8.8")]
+    [InlineData("http://172.32.0.1")]
     [InlineData("https://user:pw@chapterdb.net")]
     [InlineData("")]
     public void RejectsUnsafeAddresses(string input)

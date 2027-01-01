@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using ChapterDB.Emby.Core.Api;
 using ChapterDB.Emby.Core.Hashing;
+using ChapterDB.Emby.Core.Json;
 
 namespace ChapterDB.Emby.Core.Sync
 {
@@ -104,169 +105,191 @@ namespace ChapterDB.Emby.Core.Sync
                 : onlyIds.Select(_library.GetVideo).Where(v => v != null).ToList();
             var answers = new Dictionary<string, MatchOutcome>();
             bool lookupsCapped = false;
-
-            for (int index = 0; index < videos.Count; index++)
+            bool finished = false;
+            try
             {
-                ct.ThrowIfCancellationRequested();
-                progress?.Report(videos.Count == 0 ? 100 : 100.0 * index / videos.Count);
-                var video = videos[index];
-                summary.Considered++;
-
-                if (!state.Items.TryGetValue(video.Id, out var record))
+                for (int index = 0; index < videos.Count; index++)
                 {
-                    record = new ItemRecord { Id = video.Id };
-                    state.Items[video.Id] = record;
-                }
+                    ct.ThrowIfCancellationRequested();
+                    progress?.Report(videos.Count == 0 ? 100 : 100.0 * index / videos.Count);
+                    var video = videos[index];
+                    summary.Considered++;
 
-                record.DisplayName = video.DisplayName;
-
-                if (!video.HasLocalFile || !(video.RunTimeTicks > 0) || video.Size <= 0)
-                {
-                    record.Status = ItemStatus.NotIdentifiable;
-                    record.Message = !video.HasLocalFile ? "No local file to fingerprint (stream or shortcut)." : "Emby hasn't read this file's runtime or size yet; it will be checked after the next library scan.";
-                    summary.SkippedNotIdentifiable++;
-                    continue;
-                }
-
-                bool fileChanged = record.Size != video.Size || record.ModifiedTicks != video.DateModifiedTicks;
-                if (fileChanged)
-                {
-                    record.Hash = null;
-                    record.NextCheck = null;
-                    record.Size = video.Size;
-                    record.ModifiedTicks = video.DateModifiedTicks;
-                    record.DismissedKey = null;
-                }
-
-                List<ChapterEntry> current;
-                try
-                {
-                    current = _library.GetChapters(video.Id) ?? new List<ChapterEntry>();
-                }
-                catch (Exception ex)
-                {
-                    Fail(record, summary, "Couldn't read the item's chapters: " + ex.Message);
-                    continue;
-                }
-
-                // Emby's "Refresh metadata" can wipe markers and chapters. If what the plugin applied is gone and
-                // nothing replaced it, put it back from the stored answer: no lookup needed.
-                if (!fileChanged && record.AppliedResult != null && o.Mode != ApplyMode.ReviewEverything
-                    && record.Owned.Keys.Any(g => ChapterPlanner.StateOf(g, current, record) == GroupState.Empty))
-                {
-                    var replan = ChapterPlanner.BuildPlan(current, record, record.AppliedResult, video.RunTimeTicks, o, includeForeign: false);
-                    if (replan.HasEffect)
+                    if (!state.Items.TryGetValue(video.Id, out var record))
                     {
-                        if (Write(video, record, current, replan, record.AppliedResult))
-                        {
-                            summary.Reapplied++;
-                            record.Message = "Re-applied after Emby removed it (" + replan.Summary() + ").";
-                            current = _library.GetChapters(video.Id) ?? new List<ChapterEntry>();
-                        }
-                        else
-                        {
-                            summary.Errors++;
-                        }
+                        record = new ItemRecord { Id = video.Id };
+                        state.Items[video.Id] = record;
                     }
-                }
 
-                bool due = fileChanged || onlyIds != null || record.NextCheck == null || record.NextCheck <= now;
-                if (!due)
-                {
-                    summary.SkippedNotDue++;
-                    continue;
-                }
+                    record.DisplayName = video.DisplayName;
 
-                if (!o.OfferReplacements && record.Owned.Count == 0 && !ChapterPlanner.AnyWritableWithoutAsking(current, record, o))
-                {
-                    // Everything this plugin could write already exists from another source: no lookup, no cost.
-                    record.Status = ItemStatus.HasOwnData;
-                    record.Message = "Already has its own " + string.Join(" and ", ChapterPlanner.EnabledGroups(o).Select(Group.Label)) + "; left as is.";
-                    summary.SkippedHasOwnData++;
-                    continue;
-                }
-
-                if (o.MaxLookupsPerRun > 0 && summary.Lookups >= o.MaxLookupsPerRun)
-                {
-                    lookupsCapped = true;
-                    summary.Deferred++;
-                    continue;
-                }
-
-                if (o.AllowanceReserve > 0 && _api.LastUsage?.Remaining is long left && left <= o.AllowanceReserve)
-                {
-                    summary.StoppedReason = "Stopped to keep " + o.AllowanceReserve + " requests of your ChapterDB allowance in reserve (set in the plugin's advanced settings).";
-                    summary.Deferred += videos.Count - index;
-                    break;
-                }
-
-                if (record.Hash == null)
-                {
-                    try
+                    if (!video.HasLocalFile || !(video.RunTimeTicks > 0) || video.Size <= 0)
                     {
-                        record.Hash = _hash(video.Path);
-                    }
-                    catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
-                    {
-                        Fail(record, summary, "Couldn't read the file to fingerprint it: " + ex.Message);
-                        record.NextCheck = now.AddDays(1);
+                        record.Status = ItemStatus.NotIdentifiable;
+                        record.Message = !video.HasLocalFile ? "No local file to fingerprint (stream or shortcut)." : "Emby hasn't read this file's runtime or size yet; it will be checked after the next library scan.";
+                        summary.SkippedNotIdentifiable++;
                         continue;
                     }
-                }
 
-                var request = new MatchRequest
-                {
-                    FileHash = record.Hash,
-                    FileSize = video.Size,
-                    DurationMs = video.RunTimeTicks.Value / TimeSpan.TicksPerMillisecond,
-                    Title = video.Title,
-                    IncludePending = o.IncludePending,
-                    AllowApproximate = o.AllowApproximate,
-                    Language = o.Language,
-                };
+                    bool fileChanged = record.Size != video.Size || record.ModifiedTicks != video.DateModifiedTicks;
+                    if (fileChanged)
+                    {
+                        record.Hash = null;
+                        record.NextCheck = null;
+                        record.Size = video.Size;
+                        record.ModifiedTicks = video.DateModifiedTicks;
+                        record.DismissedKey = null;
+                    }
 
-                MatchOutcome outcome;
-                if (!answers.TryGetValue(request.DedupeKey, out outcome))
-                {
+                    List<ChapterEntry> current;
                     try
                     {
-                        summary.Lookups++;
-                        outcome = await _api.MatchAsync(request, ct).ConfigureAwait(false);
-                        answers[request.DedupeKey] = outcome;
+                        current = _library.GetChapters(video.Id) ?? new List<ChapterEntry>();
                     }
-                    catch (ChapterDbAllowanceException ex)
+                    catch (Exception ex)
                     {
-                        summary.StoppedReason = ex.Message;
-                        state.PausedUntil = ex.ResetsAt;
-                        state.PausedReason = ex.Message;
+                        Fail(record, summary, "Couldn't read the item's chapters: " + ex.Message);
+                        continue;
+                    }
+
+                    // Emby's "Refresh metadata" can wipe markers and chapters. If what the plugin applied is gone and
+                    // nothing replaced it, put it back from the stored answer: no lookup needed.
+                    if (!fileChanged && record.AppliedResult != null && o.Mode != ApplyMode.ReviewEverything
+                        && record.Owned.Keys.Any(g => ChapterPlanner.StateOf(g, current, record) == GroupState.Empty))
+                    {
+                        var replan = ChapterPlanner.BuildPlan(current, record, record.AppliedResult, video.RunTimeTicks, o, includeForeign: false);
+                        if (replan.HasEffect)
+                        {
+                            if (Write(video, record, current, replan, record.AppliedResult))
+                            {
+                                summary.Reapplied++;
+                                record.Message = "Re-applied after Emby removed it (" + replan.Summary() + ").";
+                                current = _library.GetChapters(video.Id) ?? new List<ChapterEntry>();
+                            }
+                            else
+                            {
+                                summary.Errors++;
+                            }
+                        }
+                    }
+
+                    bool due = fileChanged || onlyIds != null || record.NextCheck == null || record.NextCheck <= now;
+                    if (!due)
+                    {
+                        summary.SkippedNotDue++;
+                        continue;
+                    }
+
+                    if (!o.OfferReplacements && record.Owned.Count == 0 && !ChapterPlanner.AnyWritableWithoutAsking(current, record, o))
+                    {
+                        // Everything this plugin could write already exists from another source: no lookup, no cost.
+                        record.Status = ItemStatus.HasOwnData;
+                        record.Message = "Already has its own " + string.Join(" and ", ChapterPlanner.EnabledGroups(o).Select(Group.Label)) + "; left as is.";
+                        summary.SkippedHasOwnData++;
+                        continue;
+                    }
+
+                    if (o.MaxLookupsPerRun > 0 && summary.Lookups >= o.MaxLookupsPerRun)
+                    {
+                        lookupsCapped = true;
+                        summary.Deferred++;
+                        continue;
+                    }
+
+                    if (o.AllowanceReserve > 0 && _api.LastUsage?.Remaining is long left && left <= o.AllowanceReserve)
+                    {
+                        summary.StoppedReason = "Stopped to keep " + o.AllowanceReserve + " requests of your ChapterDB allowance in reserve (set in the plugin's advanced settings).";
                         summary.Deferred += videos.Count - index;
                         break;
                     }
-                    catch (ChapterDbException ex)
+
+                    if (record.Hash == null)
                     {
-                        // Wrong key, wrong address or ChapterDB down: every other item would fail the same way.
-                        summary.StoppedReason = ex.Message;
-                        summary.Errors++;
-                        summary.Deferred += videos.Count - index - 1;
-                        record.Message = ex.Message;
-                        break;
+                        try
+                        {
+                            record.Hash = _hash(video.Path);
+                        }
+                        catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+                        {
+                            Fail(record, summary, "Couldn't read the file to fingerprint it: " + ex.Message);
+                            record.NextCheck = now.AddDays(1);
+                            continue;
+                        }
+                    }
+
+                    var request = new MatchRequest
+                    {
+                        FileHash = record.Hash,
+                        FileSize = video.Size,
+                        DurationMs = video.RunTimeTicks.Value / TimeSpan.TicksPerMillisecond,
+                        Title = video.Title,
+                        IncludePending = o.IncludePending,
+                        AllowApproximate = o.AllowApproximate,
+                        Language = o.Language,
+                    };
+
+                    MatchOutcome outcome;
+                    if (!answers.TryGetValue(request.DedupeKey, out outcome))
+                    {
+                        try
+                        {
+                            summary.Lookups++;
+                            outcome = await _api.MatchAsync(request, ct).ConfigureAwait(false);
+                            answers[request.DedupeKey] = outcome;
+                        }
+                        catch (ChapterDbAllowanceException ex)
+                        {
+                            summary.StoppedReason = ex.Message;
+                            state.PausedUntil = ex.ResetsAt;
+                            state.PausedReason = ex.Message;
+                            summary.Deferred += videos.Count - index;
+                            break;
+                        }
+                        catch (ChapterDbException ex)
+                        {
+                            // Wrong key, wrong address or ChapterDB down: every other item would fail the same way.
+                            summary.StoppedReason = ex.Message;
+                            summary.Errors++;
+                            summary.Deferred += videos.Count - index - 1;
+                            record.Message = ex.Message;
+                            break;
+                        }
+                    }
+
+                    record.LastChecked = now;
+                    try
+                    {
+                        Handle(video, record, current, outcome, o, summary, now);
+                    }
+                    catch (Exception ex)
+                    {
+                        Fail(record, summary, "Couldn't update this item: " + ex.Message);
+                        record.NextCheck = now.AddDays(1);
+                    }
+
+                    if (index % 25 == 24)
+                    {
+                        SaveProgress(state, summary, requestsBefore);
                     }
                 }
 
-                record.LastChecked = now;
-                try
+                finished = true;
+            }
+            finally
+            {
+                if (!finished)
                 {
-                    Handle(video, record, current, outcome, o, summary, now);
-                }
-                catch (Exception ex)
-                {
-                    Fail(record, summary, "Couldn't update this item: " + ex.Message);
-                    record.NextCheck = now.AddDays(1);
-                }
-
-                if (index % 25 == 24)
-                {
-                    SaveProgress(state, summary, requestsBefore);
+                    // Cancelled or an unexpected error: keep what this run already did.
+                    summary.StoppedReason = summary.StoppedReason ?? "The sync was cancelled or failed before it finished.";
+                    summary.FinishedAt = _now();
+                    try
+                    {
+                        SaveProgress(state, summary, requestsBefore);
+                    }
+                    catch (Exception ex)
+                    {
+                        _log?.Warn("Couldn't save the ChapterDB state: " + ex.Message);
+                    }
                 }
             }
 
@@ -401,7 +424,7 @@ namespace ChapterDB.Emby.Core.Sync
             summary.NoMatch++;
 
             var ownedNow = record.Owned.Keys.Where(g => ChapterPlanner.StateOf(g, current, record) == GroupState.Owned).ToList();
-            if (ownedNow.Count > 0 && o.RestoreOnRetraction && o.Mode != ApplyMode.ReviewEverything && record.Original != null)
+            if (ownedNow.Count > 0 && o.RestoreOnRetraction && o.Mode != ApplyMode.ReviewEverything && record.Original != null && IsWithdrawal(outcome.Reason))
             {
                 // ChapterDB withdrew what the plugin applied and nobody edited it since: put back what was there.
                 _library.SaveChapters(video.Id, ChapterPlanner.RestoreGroups(current, record.Original, ownedNow));
@@ -421,24 +444,24 @@ namespace ChapterDB.Emby.Core.Sync
             }
         }
 
+        /// <summary>
+        /// Misses that mean the set is gone. Other reasons (unverified sets excluded by a setting, approximate
+        /// matching off, a new conflicting release) say nothing about the chapters already applied, so they stay.
+        /// Servers that send no reason only answer a miss when nothing matches at all.
+        /// </summary>
+        internal static bool IsWithdrawal(string reason)
+            => string.IsNullOrEmpty(reason) || reason == "NO_CHAPTER_DATA" || reason == "RELEASE_NOT_FOUND"
+               || reason == "TITLE_NOT_FOUND" || reason == "EPISODE_NOT_FOUND";
+
         private bool Write(LibraryVideo video, ItemRecord record, List<ChapterEntry> current, Plan plan, MatchResult result)
         {
             var merged = ChapterPlanner.Merge(current, plan);
-            if (record.Original == null)
+            var before = ItemRecord.FromJson(JsonText.Parse(JsonText.Write(record.ToJson())));
+            if (record.Original == null || plan.HasForeign)
             {
-                record.Original = current.Select(e => e.Clone()).ToList(); // backup before the first write
-            }
-
-            try
-            {
-                _library.SaveChapters(video.Id, merged);
-            }
-            catch (Exception ex)
-            {
-                record.Status = ItemStatus.Error;
-                record.Message = "Emby refused to save chapters: " + ex.Message;
-                _log?.Warn("Saving chapters for item " + video.Id + " failed: " + ex.Message);
-                return false;
+                // Backup before the first write, and again before an approved replacement of entries the
+                // plugin didn't write (someone's edits), so restore brings back exactly what was replaced.
+                record.Original = current.Select(e => e.Clone()).ToList();
             }
 
             foreach (var c in plan.Changes.Where(c => !c.Unchanged))
@@ -452,6 +475,28 @@ namespace ChapterDB.Emby.Core.Sync
             record.Confidence = result.Confidence;
             record.AppliedAt = _now();
             record.Status = ItemStatus.Applied;
+
+            try
+            {
+                // The backup and ownership reach disk before Emby's chapters change, so a crash in
+                // between can't leave a changed item without its restore copy.
+                _store.Journal(record);
+                _library.SaveChapters(video.Id, merged);
+            }
+            catch (Exception ex)
+            {
+                record.Owned = before.Owned;
+                record.AppliedResult = before.AppliedResult;
+                record.ChapterSetId = before.ChapterSetId;
+                record.Revision = before.Revision;
+                record.Confidence = before.Confidence;
+                record.AppliedAt = before.AppliedAt;
+                record.Status = ItemStatus.Error;
+                record.Message = "Emby refused to save chapters: " + ex.Message;
+                _log?.Warn("Saving chapters for item " + video.Id + " failed: " + ex.Message);
+                return false;
+            }
+
             return true;
         }
 
@@ -669,7 +714,11 @@ namespace ChapterDB.Emby.Core.Sync
 
         private ActionResult WithState(Func<PluginState, ActionResult> action)
         {
-            RunLock.Wait();
+            if (!RunLock.Wait(TimeSpan.FromSeconds(5)))
+            {
+                return new ActionResult { Ok = false, Message = "A ChapterDB sync is running. Try again when it has finished (see Scheduled Tasks)." };
+            }
+
             try
             {
                 var state = _store.Load();

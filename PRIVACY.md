@@ -19,7 +19,7 @@ ChapterDB's handling of this data is described in its privacy policy at [chapter
 | --- | --- |
 | `data/chapterdb/credentials.json` | Your API key. Separate from the plugin settings so it isn't included when settings are shared or backed up with Emby's configuration; set to owner-only permissions where the system allows. Deleted when you remove the key or uninstall. |
 | `plugins/configurations/ChapterDB.json` | Your settings. No secrets. |
-| `data/chapterdb/state.json` (+ `.bak`) | Per item: Emby's item ID and display name, lookup status, the ChapterDB set it applied, and a copy of the chapter list before the plugin changed it (for restore). Stays on your server. |
+| `data/chapterdb/state.json` (+ `.bak`, `.journal`) | Per item: Emby's item ID and display name, the file's fingerprint, size and modification time (to notice replaced files), lookup status and messages, the next check date, the ChapterDB set it applied or suggests (including its chapter names and times), and a copy of the chapter list before the plugin changed it (for restore). Also the last sync's summary and the allowance ChapterDB last reported. Stays on your server. |
 
 ## Consent
 

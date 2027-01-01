@@ -233,13 +233,15 @@ namespace ChapterDB.Emby.Storage
 
             if (File.Exists(path))
             {
-                File.Delete(path);
+                File.Replace(tmp, path, null);
             }
-
-            File.Move(tmp, path);
+            else
+            {
+                File.Move(tmp, path);
+            }
         }
 
-        /// <summary>chmod 600 where the runtime supports it (.NET 7+ on Unix); a no-op elsewhere.</summary>
+        /// <summary>chmod 600 on Unix (File.SetUnixFileMode on .NET 7+, libc chmod before that); a no-op on Windows.</summary>
         private static void TryRestrictToOwner(string path)
         {
             try
@@ -251,10 +253,14 @@ namespace ChapterDB.Emby.Storage
 
                 var modeType = Type.GetType("System.IO.UnixFileMode, System.Runtime") ?? typeof(File).Assembly.GetType("System.IO.UnixFileMode");
                 var method = modeType == null ? null : typeof(File).GetMethod("SetUnixFileMode", BindingFlags.Public | BindingFlags.Static, null, new[] { typeof(string), modeType }, null);
+                const int UserRead = 256, UserWrite = 128; // 0600
                 if (method != null)
                 {
-                    const int UserRead = 256, UserWrite = 128;
                     method.Invoke(null, new object[] { path, Enum.ToObject(modeType, UserRead | UserWrite) });
+                }
+                else
+                {
+                    Chmod(path, UserRead | UserWrite); // runtimes older than .NET 7
                 }
             }
             catch (Exception)
@@ -262,5 +268,8 @@ namespace ChapterDB.Emby.Storage
                 // best effort: the data folder is already private to the Emby server account on standard installs
             }
         }
+
+        [System.Runtime.InteropServices.DllImport("libc", EntryPoint = "chmod", SetLastError = true)]
+        private static extern int Chmod(string path, int mode);
     }
 }

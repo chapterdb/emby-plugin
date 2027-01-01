@@ -2,9 +2,9 @@
 
 Adds named chapters and Skip Intro / credits markers from [ChapterDB](https://chapterdb.net) to the movies and TV episodes in your Emby Server library.
 
-- **Safe by default.** Chapters are added only to items that have none. Existing chapters (from the disc, the file, or your own edits) are never replaced without your approval. Emby's own intro detection is never overwritten.
-- **Preview and restore.** Lower-confidence matches wait in a Review tab where you see exactly what would change. Every change keeps a copy of the previous list, and you can restore any item or everything.
-- **Light on your allowance.** Files that already have chapters cost nothing. Each file is looked up once, misses back off over days, and large libraries are spread over several runs.
+- **Safe by default.** Chapters are added only to items that have none. Existing chapters (from the disc, the file, or your own edits) are never replaced without your approval, and Emby's own intro detection is never overwritten. Chapters the plugin wrote itself are kept up to date when ChapterDB publishes a corrected version, unless someone has edited them since.
+- **Preview and restore.** Lower-confidence matches wait in a Review tab where you see exactly what would change. The plugin keeps the list an item had before it first changed it (and before any replacement you approve), so you can restore any item or everything.
+- **Light on your allowance.** Files that already have everything the plugin is set to add cost nothing. Each file is looked up once, misses back off over days, and large libraries are spread over several runs.
 - **Private.** The plugin never uploads media. Each lookup sends the file's fingerprint, size, runtime and the TMDB/TVDB/IMDb/AniList IDs Emby has for it. See [PRIVACY.md](PRIVACY.md).
 
 > **Status: beta (0.1.0).** It works on the Emby versions listed below and is being prepared for the Emby plugin catalog. It isn't in the catalog yet.
@@ -59,7 +59,7 @@ Whether Emby apps show a **Skip Intro** button depends on the Emby app and, for 
 
 ChapterDB accounts have a monthly API allowance (free and paid tiers differ; see [chapterdb.net/account/usage](https://chapterdb.net/account/usage)). The plugin:
 
-- makes one lookup per file that is missing chapters or markers; files that already have everything cost nothing;
+- makes one lookup per file that is missing chapters or markers; files that already have every enabled kind cost nothing (turn off intro or credits markers if you only want chapters);
 - checks applied files again after 30 days and misses after 1, 3, 7, 14 and 30 days (or when ChapterDB says to);
 - stops at 500 lookups per run by default, so a big library is spread over several days;
 - stops and pauses until the reset date when the allowance runs out, and says so on the Status tab.

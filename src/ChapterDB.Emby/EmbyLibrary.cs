@@ -63,23 +63,26 @@ namespace ChapterDB.Emby
                 yield break; // the chosen libraries no longer exist
             }
 
-            for (int start = 0; ; start += PageSize)
+            // Take the IDs once, then load items in batches by ID: offset paging could skip or repeat
+            // items while Emby adds or removes some during a long sync.
+            var idQuery = new InternalItemsQuery
             {
-                var query = new InternalItemsQuery
-                {
-                    IncludeItemTypes = types.ToArray(),
-                    Recursive = true,
-                    IsVirtualItem = false,
-                    StartIndex = start,
-                    Limit = PageSize,
-                    EnableTotalRecordCount = false,
-                };
-                if (ancestorIds.Length > 0)
-                {
-                    query.AncestorIds = ancestorIds;
-                }
+                IncludeItemTypes = types.ToArray(),
+                Recursive = true,
+                IsVirtualItem = false,
+                EnableTotalRecordCount = false,
+            };
+            if (ancestorIds.Length > 0)
+            {
+                idQuery.AncestorIds = ancestorIds;
+            }
 
-                var page = _library.GetItemList(query);
+            var ids = _library.GetInternalItemIds(idQuery).Distinct().OrderBy(id => id).ToArray();
+            for (int start = 0; start < ids.Length; start += PageSize)
+            {
+                var batch = ids.Skip(start).Take(PageSize).ToArray();
+                var page = _library.GetItemList(new InternalItemsQuery { ItemIds = batch, EnableTotalRecordCount = false })
+                    .OrderBy(i => i.InternalId).ToArray();
                 foreach (var item in page)
                 {
                     var v = ToVideo(item, folders.FirstOrDefault()?.Name);
@@ -89,10 +92,7 @@ namespace ChapterDB.Emby
                     }
                 }
 
-                if (page.Length < PageSize)
-                {
-                    yield break;
-                }
+
             }
         }
 

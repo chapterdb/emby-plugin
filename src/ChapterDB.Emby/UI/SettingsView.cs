@@ -259,13 +259,15 @@ namespace ChapterDB.Emby.UI
         public override Task<IPluginUIView> RunCommand(string itemId, string commandId, string data)
         {
             var ui = UI;
+            var typedKey = ui.NewApiKey;
+            ui.NewApiKey = null; // the page returned below must never carry a key back to the browser
             switch (commandId)
             {
                 case "TestConnection":
                     ui.ConnectionStatus.Status = ItemStatus.InProgress;
                     ui.ConnectionStatus.StatusText = "Checking…";
                     ui.TestButton.IsEnabled = false;
-                    RunInBackground(TestAsync);
+                    RunInBackground(() => TestAsync(typedKey));
                     return Task.FromResult<IPluginUIView>(this);
                 case "RemoveKey":
                     _plugin.Service.Credentials.Clear();
@@ -290,19 +292,21 @@ namespace ChapterDB.Emby.UI
             return base.RunCommand(itemId, commandId, data);
         }
 
-        private async Task TestAsync()
+        private async Task TestAsync(string typedKey)
         {
             var ui = UI;
             try
             {
-                string key = string.IsNullOrWhiteSpace(ui.NewApiKey) ? _plugin.Service.Credentials.GetKey() : ui.NewApiKey;
+                bool unsaved = !string.IsNullOrWhiteSpace(typedKey);
+                string key = unsaved ? typedKey.Trim() : _plugin.Service.Credentials.GetKey();
                 var client = new ChapterDbClient(TestHttp, ui.ServerUrl, key, _plugin.Service.Version, TimeSpan.Zero);
                 var info = await client.CheckKeyAsync(CancellationToken.None).ConfigureAwait(false);
                 bool canRead = info.Scopes.Contains("read");
                 ui.ConnectionStatus.Status = canRead ? ItemStatus.Succeeded : ItemStatus.Warning;
                 ui.ConnectionStatus.StatusText = "Connected as " + info.Username + " (key \"" + info.KeyName + "\", scopes: " + string.Join(", ", info.Scopes) + ")."
                     + (canRead ? string.Empty : " This key lacks the 'read' scope the plugin needs: create a key with 'read'.")
-                    + Allowance(client.LastUsage ?? _plugin.Service.State.Load().Usage);
+                    + Allowance(client.LastUsage ?? _plugin.Service.State.Load().Usage)
+                    + (unsaved ? " This was the key you typed: press Save to keep it." : string.Empty);
             }
             catch (ChapterDbException ex)
             {

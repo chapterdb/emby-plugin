@@ -136,7 +136,42 @@ namespace ChapterDB.Emby.Core.Api
                 throw new ChapterDbException("The ChapterDB address must be a plain http(s) URL such as https://chapterdb.net.");
             }
 
+            if (root.Scheme == Uri.UriSchemeHttp && !IsLocalHost(root.Host))
+            {
+                // The API key travels in a header: only allow plain HTTP where it can't cross the internet.
+                throw new ChapterDbException("Use an https:// address. Plain http:// is only allowed for a ChapterDB server on this machine or your local network.");
+            }
+
             return root;
+        }
+
+        /// <summary>Loopback, private-range IPs, single-label names and .local/.lan/.internal/.home.arpa names.</summary>
+        internal static bool IsLocalHost(string host)
+        {
+            host = (host ?? string.Empty).Trim('[', ']').ToLowerInvariant();
+            if (host == "localhost" || host.EndsWith(".localhost", StringComparison.Ordinal))
+            {
+                return true;
+            }
+
+            if (IPAddress.TryParse(host, out var ip))
+            {
+                if (IPAddress.IsLoopback(ip))
+                {
+                    return true;
+                }
+
+                if (ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6)
+                {
+                    return ip.IsIPv6LinkLocal || ip.IsIPv6SiteLocal || (ip.GetAddressBytes()[0] & 0xFE) == 0xFC; // fc00::/7
+                }
+
+                var b = ip.GetAddressBytes();
+                return b[0] == 10 || (b[0] == 172 && b[1] >= 16 && b[1] <= 31) || (b[0] == 192 && b[1] == 168) || (b[0] == 169 && b[1] == 254);
+            }
+
+            return !host.Contains(".") || host.EndsWith(".local", StringComparison.Ordinal) || host.EndsWith(".lan", StringComparison.Ordinal)
+                || host.EndsWith(".internal", StringComparison.Ordinal) || host.EndsWith(".home.arpa", StringComparison.Ordinal);
         }
 
         /// <summary>GET /v1/keys/current: who the key belongs to and its scopes. Used by "Test connection".</summary>
@@ -182,7 +217,8 @@ namespace ChapterDB.Emby.Core.Api
                     string detail = JsonGet.Str(err, "detail");
                     if (detail == "No chapters for this file" || headers.ContainsKey("x-chapterdb-match-reason"))
                     {
-                        return new MatchOutcome { Kind = MatchOutcomeKind.NoMatch, NextCheckSeconds = nextCheck };
+                        headers.TryGetValue("x-chapterdb-match-reason", out var reason);
+                        return new MatchOutcome { Kind = MatchOutcomeKind.NoMatch, NextCheckSeconds = nextCheck, Reason = reason };
                     }
 
                     throw new ChapterDbException("This address doesn't look like a ChapterDB API (POST /v1/match returned 404). Check the ChapterDB address.");

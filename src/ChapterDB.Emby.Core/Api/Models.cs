@@ -206,7 +206,7 @@ namespace ChapterDB.Emby.Core.Api
         public bool IsExactOrConfirmed =>
             Confidence == "exact" || Confidence == "confirmed_compatible"
             || (Confidence == null && Match == "exact")
-            || TargetCompatibility == "confirmed";
+            || (Confidence == null && TargetCompatibility == "confirmed");
 
         public static MatchResult FromJson(object root)
         {
@@ -272,6 +272,9 @@ namespace ChapterDB.Emby.Core.Api
 
         /// <summary>X-ChapterDB-Next-Check: seconds the server suggests waiting before asking again about an unchanged file.</summary>
         public long? NextCheckSeconds { get; set; }
+
+        /// <summary>ChapterDB's reason code for a miss (X-ChapterDB-Match-Reason), when it sends one.</summary>
+        public string Reason { get; set; }
     }
 
     /// <summary>The account's allowance as last reported by X-RateLimit-* headers.</summary>

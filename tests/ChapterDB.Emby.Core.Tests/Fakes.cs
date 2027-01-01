@@ -18,8 +18,11 @@ internal sealed class FakeLibrary : ILibraryAccess
 
     public List<ChapterEntry> GetChapters(long id) => Chapters.TryGetValue(id, out var c) ? c.Select(e => e.Clone()).ToList() : new List<ChapterEntry>();
 
+    public Action<long>? OnSave { get; set; }
+
     public void SaveChapters(long id, List<ChapterEntry> entries)
     {
+        OnSave?.Invoke(id);
         Saves++;
         Chapters[id] = entries.Select(e => e.Clone()).ToList();
     }
@@ -104,7 +107,7 @@ internal static class Sets
 
     public static MatchOutcome Found(MatchResult r) => new() { Kind = MatchOutcomeKind.Found, Result = r };
 
-    public static MatchOutcome Miss(long? next = null) => new() { Kind = MatchOutcomeKind.NoMatch, NextCheckSeconds = next };
+    public static MatchOutcome Miss(long? next = null, string? reason = null) => new() { Kind = MatchOutcomeKind.NoMatch, NextCheckSeconds = next, Reason = reason };
 }
 
 /// <summary>An HTTP handler scripted per request, for the client tests.</summary>

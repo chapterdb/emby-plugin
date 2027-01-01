@@ -425,6 +425,93 @@ public sealed class SyncEngineTests : IDisposable
         Assert.Empty(_lib.Chapters[1]);
     }
 
+    [Theory]
+    [InlineData("NO_CHAPTER_DATA", true)]
+    [InlineData("TITLE_NOT_FOUND", true)]
+    [InlineData("PENDING_VERIFICATION", false)]
+    [InlineData("MULTIPLE_CANDIDATES", false)]
+    [InlineData("APPROXIMATE_NOT_REQUESTED", false)]
+    public async Task OnlyAWithdrawalRemovesAppliedChapters(string reason, bool restored)
+    {
+        _lib.Add(1);
+        _api.Responder = _ => Sets.Found(Sets.Named());
+        var engine = Engine();
+        await engine.RunAsync(Opts(), null, default);
+        _api.Responder = _ => Sets.Miss(reason: reason);
+        _now = _now.AddDays(31);
+        var s = await engine.RunAsync(Opts(), null, default);
+
+        Assert.Equal(restored ? 1 : 0, s.Restored);
+        Assert.Equal(restored ? 0 : 3, _lib.Chapters[1].Count);
+    }
+
+    [Fact]
+    public async Task ApprovedReplacementOfEditedChaptersCanBeRestoredToTheEditedList()
+    {
+        _lib.Add(1);
+        _api.Responder = _ => Sets.Found(Sets.Named());
+        var engine = Engine();
+        var opts = Opts(o => { o.OfferReplacements = true; o.WriteIntroMarkers = false; o.WriteCreditsMarkers = false; });
+        await engine.RunAsync(opts, null, default); // fills the empty item
+        var edited = _lib.Chapters[1].Select(c => c.Clone()).ToList();
+        edited.Add(new ChapterEntry { StartTicks = 50 * TimeSpan.TicksPerMinute, Name = "My scene", MarkerType = Marker.Chapter });
+        _lib.Chapters[1] = edited; // someone edits the chapters in Emby
+
+        _api.Responder = _ => Sets.Found(Sets.Named(rev: 2));
+        _now = _now.AddDays(31);
+        await engine.RunAsync(opts, null, default);
+        Assert.Contains("My scene", _lib.Chapters[1].Select(c => c.Name)); // edits are never replaced automatically
+        Assert.True(engine.ApplySuggestion(1, opts).Ok);
+        Assert.DoesNotContain("My scene", _lib.Chapters[1].Select(c => c.Name));
+
+        Assert.True(engine.Restore(1, force: false).Ok);
+        Assert.Contains("My scene", _lib.Chapters[1].Select(c => c.Name)); // the replaced list comes back, not the empty one
+    }
+
+    [Fact]
+    public async Task CancelledRunKeepsWhatItWrote()
+    {
+        for (int i = 1; i <= 3; i++)
+        {
+            _lib.Add(i, tmdb: i);
+        }
+
+        using var cts = new CancellationTokenSource();
+        _api.Responder = r => { if (r.Title!.TmdbId == 2) cts.Cancel(); return Sets.Found(Sets.Named()); };
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Engine().RunAsync(Opts(), null, cts.Token));
+
+        var st = _store.Load();
+        Assert.Equal(ItemStatus.Applied, st.Items[1].Status);
+        Assert.NotNull(st.Items[1].Original);
+        Assert.Contains("cancelled", st.LastRun!.StoppedReason);
+    }
+
+    [Fact]
+    public void CorruptStateFileNeverOverwritesTheGoodBackup()
+    {
+        _store.Save(new PluginState());
+        var s = new PluginState();
+        s.Items[5] = new ItemRecord { Id = 5, Original = new List<ChapterEntry>() };
+        _store.Save(s); // state.json has item 5, .bak is empty
+        _store.Save(s); // now both have item 5
+        File.WriteAllText(_store.Path, "{ torn");
+
+        var loaded = _store.Load();
+        Assert.True(loaded.Items.ContainsKey(5)); // from .bak
+        _store.Save(loaded);
+        Assert.True(File.Exists(_store.Path + ".corrupt"));
+        Assert.True(new StateStore(_store.Path).Load().Items.ContainsKey(5));
+        Assert.Contains("\"id\":5", File.ReadAllText(_store.Path + ".bak"));
+    }
+
+    [Fact]
+    public void UnreadableStateFileFailsClosed()
+    {
+        _store.Save(new PluginState());
+        using var locked = new FileStream(_store.Path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        Assert.ThrowsAny<IOException>(() => _store.Load());
+    }
+
     [Fact]
     public async Task StreamsAndUnprobedItemsAreNotLookedUp()
     {
@@ -474,6 +561,45 @@ public sealed class SyncEngineTests : IDisposable
         _now = _now.AddDays(8);
         s = await engine.RunAsync(Opts(), null, default);
         Assert.Equal(1, s.QueuedForReview);
+    }
+
+    [Fact]
+    public async Task BackupIsOnDiskBeforeEmbyChaptersChange()
+    {
+        _lib.Add(1);
+        _lib.Chapters[1] = new List<ChapterEntry> { new() { StartTicks = 0, Name = "Own", MarkerType = Marker.Chapter } };
+        _api.Responder = _ => Sets.Found(Sets.Named(intro: true));
+        ItemRecord? atSave = null;
+        _lib.OnSave = id => atSave = new StateStore(_store.Path).Load().Items[id]; // what a crash right now would leave
+        await Engine().RunAsync(Opts(), null, default); // chapters are foreign and kept; the intro markers are added
+        Assert.NotNull(atSave);
+        Assert.Equal("Own", Assert.Single(atSave!.Original!).Name);
+        Assert.NotEmpty(atSave.Owned);
+        Assert.False(File.Exists(_store.Path + ".journal")); // a full save empties the journal
+    }
+
+    [Fact]
+    public async Task FailedSaveLeavesNoOwnershipBehind()
+    {
+        _lib.Add(1);
+        _api.Responder = _ => Sets.Found(Sets.Named());
+        _lib.OnSave = _ => throw new IOException("disk full");
+        await Engine().RunAsync(Opts(), null, default);
+        var rec = _store.Load().Items[1];
+        Assert.Equal(ItemStatus.Error, rec.Status);
+        Assert.Empty(rec.Owned);
+        Assert.Null(rec.AppliedResult);
+    }
+
+    [Fact]
+    public void TornJournalLineIsIgnored()
+    {
+        var r = new ItemRecord { Id = 7, Status = ItemStatus.Applied, Original = new List<ChapterEntry>() };
+        _store.Journal(r);
+        File.AppendAllText(_store.Path + ".journal", "{\"id\":8,\"sta");
+        var loaded = _store.Load();
+        Assert.True(loaded.Items.ContainsKey(7));
+        Assert.False(loaded.Items.ContainsKey(8));
     }
 
     [Fact]

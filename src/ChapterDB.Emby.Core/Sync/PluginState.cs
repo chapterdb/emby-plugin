@@ -348,6 +348,7 @@ namespace ChapterDB.Emby.Core.Sync
     {
         private readonly string _path;
         private readonly object _lock = new object();
+        private bool _mainCorrupt;
 
         public StateStore(string path)
         {
@@ -360,22 +361,81 @@ namespace ChapterDB.Emby.Core.Sync
         {
             lock (_lock)
             {
+                PluginState state = null;
+                _mainCorrupt = false;
                 foreach (var candidate in new[] { _path, _path + ".bak" })
                 {
                     try
                     {
                         if (File.Exists(candidate))
                         {
-                            return PluginState.FromJson(File.ReadAllText(candidate));
+                            state = PluginState.FromJson(File.ReadAllText(candidate));
+                            break;
                         }
                     }
-                    catch (Exception ex) when (ex is FormatException || ex is IOException)
+                    catch (FormatException)
                     {
-                        // fall through to the backup copy
+                        // corrupt (for example a torn write): fall through to the backup copy
+                        _mainCorrupt = candidate == _path;
                     }
+
+                    // Other errors (file locked, permission denied) are thrown: carrying on with an empty
+                    // state would be saved over the real one and lose every restore backup.
                 }
 
-                return new PluginState();
+                state = state ?? new PluginState();
+                ReplayJournal(state);
+                return state;
+            }
+        }
+
+        private string JournalPath => _path + ".journal";
+
+        /// <summary>
+        /// Appends an item record about to be applied. Records in the journal are newer than the state
+        /// file (a full save empties the journal), so loading replays them over the saved state.
+        /// </summary>
+        public void Journal(ItemRecord record)
+        {
+            lock (_lock)
+            {
+                var dir = System.IO.Path.GetDirectoryName(_path);
+                if (!string.IsNullOrEmpty(dir))
+                {
+                    Directory.CreateDirectory(dir);
+                }
+
+                using (var f = new FileStream(JournalPath, FileMode.Append, FileAccess.Write, FileShare.Read))
+                using (var w = new StreamWriter(f))
+                {
+                    w.WriteLine(JsonText.Write(record.ToJson()));
+                    w.Flush();
+                    f.Flush(true);
+                }
+            }
+        }
+
+        private void ReplayJournal(PluginState state)
+        {
+            if (!File.Exists(JournalPath))
+            {
+                return;
+            }
+
+            foreach (var line in File.ReadAllLines(JournalPath))
+            {
+                try
+                {
+                    var r = ItemRecord.FromJson(JsonText.Parse(line));
+                    if (r != null && r.Id != 0)
+                    {
+                        state.Items[r.Id] = r; // journaled records are newer than the state file
+                    }
+                }
+                catch (FormatException)
+                {
+                    // a torn last line from a crash mid-append: skip it
+                }
             }
         }
 
@@ -391,13 +451,26 @@ namespace ChapterDB.Emby.Core.Sync
 
                 var tmp = _path + ".tmp";
                 File.WriteAllText(tmp, state.ToJson());
-                if (File.Exists(_path))
+                if (!File.Exists(_path))
                 {
-                    File.Copy(_path, _path + ".bak", overwrite: true);
-                    File.Delete(_path);
+                    File.Move(tmp, _path);
+                }
+                else if (_mainCorrupt)
+                {
+                    // Keep the good .bak; set the corrupt file aside for inspection.
+                    File.Copy(_path, _path + ".corrupt", overwrite: true);
+                    File.Replace(tmp, _path, null);
+                    _mainCorrupt = false;
+                }
+                else
+                {
+                    File.Replace(tmp, _path, _path + ".bak"); // atomic swap; the previous state becomes .bak
                 }
 
-                File.Move(tmp, _path);
+                if (File.Exists(JournalPath))
+                {
+                    File.Delete(JournalPath);
+                }
             }
         }
     }
