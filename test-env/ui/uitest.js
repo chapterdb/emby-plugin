@@ -66,6 +66,8 @@ const bodyText = page => page.evaluate(() => document.body.innerText);
     text = await bodyText(page);
     const conn = text.match(/Connected as[^\n]*/)?.[0];
     check('test connection shows account, scopes and allowance', conn && conn.includes('synthetic-tester') && conn.includes('Allowance'), conn);
+    check('settings show the allowance and correction options', text.includes('4. ChapterDB allowance') && text.includes('Spread lookups over the billing period')
+      && text.includes('Monthly budget for this server') && text.includes('Apply verified corrections automatically'));
     await page.screenshot({ path: `${out}/01-settings.png`, fullPage: true });
 
     // 3. Review tab: preview then apply the approximate match.
@@ -83,17 +85,42 @@ const bodyText = page => page.evaluate(() => document.body.innerText);
     text = await bodyText(page);
     check('after apply the review list is empty', text.includes('Nothing is waiting for review'));
 
-    // 4. Status tab: restore one item.
+    // 4. Status tab: allowance use, history and undo, restore original, sync without pacing.
     await tab(page, 'Status & restore');
     text = await bodyText(page);
     check('status shows last sync and allowance', text.includes('Last sync') && /requests left this month/.test(text), text.match(/Allowance[^\n]*\n?[^\n]*/)?.[0]);
+    check("status shows this server's use of the billing period", /lookups this billing period/.test(text), text.match(/[^\n]*lookups this billing period[^\n]*/)?.[0]);
     await page.screenshot({ path: `${out}/04-status.png`, fullPage: true });
-    const row = page.locator('.listItem', { hasText: 'Synthetic Alpha' }).first();
-    await row.getByRole('button', { name: /Restore/ }).click();
+
+    const gamma = page.locator('.listItem', { hasText: 'Synthetic Gamma' }).first();
+    await gamma.getByRole('button', { name: /History/ }).click();
+    await page.waitForTimeout(2500);
+    text = await bodyText(page);
+    check('history lists the approved change', text.includes('Change history') && text.includes('Approved'), text.match(/[^\n]*Approved[^\n]*/)?.[0]);
+    await page.screenshot({ path: `${out}/05-history-dialog.png`, fullPage: true });
+    await page.locator('.dialog button:visible').filter({ hasText: /^Undo latest change$/ }).first().click();
     await page.waitForTimeout(3000);
     text = await bodyText(page);
-    check('restore reports success', text.includes('Restored the previous chapters'), text.match(/Restored[^\n]*/)?.[0]);
-    await page.screenshot({ path: `${out}/05-after-restore.png`, fullPage: true });
+    check('undo reports success', text.includes('Undid the approved change'), text.match(/Undid[^\n]*/)?.[0] || text.match(/Restore\n[^\n]*/)?.[0]);
+
+    const row = page.locator('.listItem', { hasText: 'Synthetic Alpha' }).first();
+    await row.getByRole('button', { name: /Restore original/ }).click();
+    await page.waitForTimeout(3000);
+    text = await bodyText(page);
+    check('restore original reports success', text.includes('Restored the original chapters'), text.match(/Restored[^\n]*/)?.[0]);
+    await page.screenshot({ path: `${out}/06-after-restore.png`, fullPage: true });
+
+    await page.getByRole('button', { name: /Sync now without daily pacing/ }).click();
+    const prompt = await page.locator('.dialog:visible').first().innerText();
+    check('sync without pacing warns how much it can use', /ignores today's share/.test(prompt) && /can use up to [\d,]+ of the [\d,]+ requests left/.test(prompt), prompt.replace(/\s+/g, ' ').slice(0, 200));
+    await confirmDialog(page);
+    text = await bodyText(page);
+    check('sync without pacing starts', text.includes('Sync without daily pacing started'));
+    await page.waitForTimeout(12000);
+    await page.locator('button:visible').filter({ hasText: /Refresh/ }).first().click();
+    await page.waitForTimeout(3000);
+    text = await bodyText(page);
+    check('the last sync is marked as run without daily pacing', text.includes('Run without daily pacing'), text.match(/Last sync[^\n]*\n?[^\n]*/)?.[0]?.slice(0, 200));
   } catch (e) {
     check('ui script error', false, e.message.split('\n')[0]);
     await page.screenshot({ path: `${out}/error.png`, fullPage: true });

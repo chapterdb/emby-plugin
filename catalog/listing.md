@@ -1,42 +1,63 @@
 # Emby plugin catalog listing (draft, not submitted)
 
+Every field of the plugins.emby.tv "Packages" form, filled in. Field names follow Emby's guide
+([Getting your plug-in in the catalog](https://dev.emby.media/doc/plugins/dev/Getting-your-plug-in-in-the-catalog.html)).
+The process is in [SUBMISSION.md](SUBMISSION.md).
+
+## Package
+
 | Field | Value |
 | --- | --- |
 | Name | ChapterDB |
-| Plugin GUID | `6f3c5a1e-2b7d-4c3e-9a51-c4d8e0b7f213` |
-| Assembly | `ChapterDB.Emby.dll` (netstandard2.0, single file, no bundled dependencies) |
-| Version | 0.1.0.0 |
-| Minimum Emby Server | 4.8.11 (built against SDK 4.8.10) |
-| Tested | 4.8.11.0, 4.9.1.90, 4.10.3.0, 4.11.0.28 beta |
+| GUID | `6f3c5a1e-2b7d-4c3e-9a51-c4d8e0b7f213` (the plugin's `Id` in `Plugin.cs`) |
+| Short Description | Named chapters and Skip Intro / credits markers from ChapterDB.net for your movies and episodes. |
+| Overview | The HTML below. |
+| Website | https://github.com/chapterdb/emby-plugin |
+| Thumb Image | `thumb.png` (640×360, 16:9; also embedded in the DLL) |
+| Preview Image | `preview.png` (the plugin's Status tab) |
+| Target System | Server |
+| Package Type | Userinstalled |
 | Category | Metadata |
-| Thumbnail | `thumb.png` (640×360; also embedded in the DLL) |
-| Price | Free (uses a free or paid ChapterDB account) |
-| License / source | MIT, public repository (link to add) |
-| Support | forum thread (link to add) and the repository's issue tracker |
+| Tile Color | `#211D18` (the thumbnail's background) |
+| Target File Name | `ChapterDB.Emby.dll` |
+| Premium Plug-in | No (unticked). The plugin is free. |
+| Feature ID / Price / Registration Information | Empty (not a premium plugin) |
 
-## Short description
+### Overview (HTML)
 
-Named chapters and Skip Intro / credits markers from ChapterDB.net for your movies and episodes.
+```html
+<p><b>ChapterDB</b> is a community database of chapter names and intro/credits markers for movies and TV episodes.
+This plugin looks up the items in your library and adds:</p>
+<ul>
+<li><b>Named chapters</b>, so you can jump straight to a scene;</li>
+<li><b>Intro markers</b> for Skip Intro;</li>
+<li><b>Credits markers</b>, so Emby apps know when the episode ends.</li>
+</ul>
+<p>It's careful with your library. Chapters are only added to items that have none, and only exact matches are applied
+automatically. Anything less certain, and any replacement of existing chapters, waits for your approval in a Review tab
+with a preview of exactly what would change. Emby's own intro detection is never overwritten. Every change is recorded
+in the item's history and can be undone, and you can restore any item, or everything, to what it had before.</p>
+<p>It's light on your ChapterDB allowance: it spreads lookups over your billing period, looks up new files first,
+and never looks up files that already have everything it adds.</p>
+<p>Lookups send only the file's OpenSubtitles hash, size and runtime, plus the TMDB/TVDB/IMDb/AniList IDs Emby has.
+No file names, paths or media are sent, and there is no telemetry. Requires a free or paid ChapterDB account and an API key.</p>
+<p>Open source (MIT): <a href="https://github.com/chapterdb/emby-plugin">github.com/chapterdb/emby-plugin</a></p>
+```
 
-## Full description
+## Version
 
-ChapterDB is a community database of chapter names and intro/credits markers for movies and TV episodes. This plugin looks up the items in your library and adds:
+| Field | Value |
+| --- | --- |
+| Version | `0.2.0.0` (must match the DLL's assembly version; check with the file's properties or `Dashboard → Plugins`) |
+| Version Class | Beta |
+| Description | See below. |
+| Required Version | `4.8.11.0` (the oldest version tested; built against the 4.8.10 SDK) |
+| DLL | `ChapterDB.Emby.dll` from the release zip (check its SHA-256 against the release's `.sha256` file) |
 
-- **Named chapters** so you can jump straight to a scene;
-- **Intro markers** for Skip Intro;
-- **Credits markers** so Emby apps know when the episode ends.
+### Description (changelog)
 
-It's careful with your library. Chapters are only added to items that have none, and exact matches are applied automatically. Anything less certain, and any replacement of existing chapters, waits for your approval in a Review tab, with a preview of exactly what would change. Emby's own intro detection is never overwritten. Every change keeps the previous chapters so you can restore an item or everything.
-
-Lookups send only the file's OpenSubtitles hash, size and runtime, plus the TMDB/TVDB/IMDb/AniList IDs Emby has. No file names, paths or media are sent, and there is no telemetry. It needs a free or paid ChapterDB account and API key.
-
-## Changelog for 0.1.0
-
-First release. See CHANGELOG.md.
-
-## Submission steps (for the maintainer, once approved)
-
-1. Post the beta thread (`forum-beta-thread.md`) in the Emby Community **Plugins** forum and collect feedback.
-2. Ask Emby staff (currently via private message to the catalog maintainer) for a developer ID on plugins.emby.tv.
-3. Upload the DLL with the GUID, thumbnail, description, version and changelog above.
-4. Emby announced on 2026-12-23 that catalog plugins will get app-store-style review; check the current requirements before submitting.
+- First catalog release.
+- Named chapters, intro and credits markers from ChapterDB; exact matches fill empty items, everything else waits for review with a preview.
+- Spreads lookups over the billing period and looks up new files first, so a free account isn't used up in one night.
+- Applies verified corrections to its own unedited entries (can be turned off); history and undo for every change; restore originals.
+- Tested on Emby Server 4.8.11, 4.9.1, 4.10.3 and 4.11 beta.
