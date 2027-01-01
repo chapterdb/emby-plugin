@@ -1,0 +1,311 @@
+using System;
+using System.ComponentModel;
+using System.Globalization;
+using System.Linq;
+using System.Threading.Tasks;
+using ChapterDB.Emby.Core.Sync;
+using ChapterDB.Emby.Tasks;
+using Emby.Web.GenericEdit;
+using Emby.Web.GenericEdit.Elements;
+using Emby.Web.GenericEdit.Elements.List;
+using MediaBrowser.Model.Plugins.UI.Views;
+using MediaBrowser.Model.Tasks;
+using ItemStatusUi = Emby.Web.GenericEdit.Elements.ItemStatus;
+using SyncStatus = ChapterDB.Emby.Core.Sync.ItemStatus;
+
+namespace ChapterDB.Emby.UI
+{
+    public class ReviewUI : EditableOptionsBase
+    {
+        public override string EditorTitle => "Review";
+
+        public override string EditorDescription =>
+            "Matches that need your decision: lower-confidence matches, and (if enabled) ChapterDB chapters for items that already have their own. "
+            + "Open one to see exactly what would change. Applying keeps a copy of the current chapters so you can restore them.";
+
+        public LabelItem CountLabel { get; set; } = new LabelItem(string.Empty);
+
+        public ButtonItem RefreshButton { get; set; } = new ButtonItem("Refresh") { Icon = IconNames.refresh, Data1 = "Refresh" };
+
+        [DisplayName("Waiting for review")]
+        public GenericItemList Items { get; set; } = new GenericItemList();
+    }
+
+    internal sealed class ReviewView : PageView
+    {
+        private const int MaxShown = 200;
+        private readonly Plugin _plugin;
+
+        public ReviewView(string pluginId, Plugin plugin)
+            : base(pluginId)
+        {
+            _plugin = plugin;
+            ShowSave = false;
+            ContentData = new ReviewUI();
+            Load();
+        }
+
+        private ReviewUI UI => (ReviewUI)ContentData;
+
+        private void Load()
+        {
+            var state = _plugin.Service.State.Load();
+            var waiting = state.Items.Values.Where(i => i.Status == SyncStatus.Review && i.Suggestion != null)
+                .OrderBy(i => i.DisplayName, StringComparer.CurrentCultureIgnoreCase).ToList();
+            UI.Items.Clear();
+            foreach (var r in waiting.Take(MaxShown))
+            {
+                string id = r.Id.ToString(CultureInfo.InvariantCulture);
+                UI.Items.Add(new GenericListItem
+                {
+                    PrimaryText = r.DisplayName ?? "Item " + id,
+                    SecondaryText = r.Message,
+                    Icon = IconNames.bookmarks,
+                    IconMode = ItemListIconMode.SmallRegular,
+                    Status = r.Suggestion.IsExactOrConfirmed ? ItemStatusUi.Succeeded : ItemStatusUi.Warning,
+                    Button1 = new ButtonItem("Preview") { Icon = IconNames.visibility, Data1 = "Preview", Data2 = id },
+                    Button2 = new ButtonItem("Dismiss") { Icon = IconNames.close, Data1 = "Dismiss", Data2 = id },
+                });
+            }
+
+            UI.CountLabel.Text = waiting.Count == 0
+                ? "Nothing is waiting for review."
+                : waiting.Count + " item(s) waiting" + (waiting.Count > MaxShown ? " (showing the first " + MaxShown + ")" : string.Empty) + ".";
+        }
+
+        public override Task<IPluginUIView> RunCommand(string itemId, string commandId, string data)
+        {
+            long.TryParse(data, NumberStyles.Integer, CultureInfo.InvariantCulture, out var id);
+            switch (commandId)
+            {
+                case "Refresh":
+                    Load();
+                    return Task.FromResult<IPluginUIView>(this);
+                case "Preview":
+                    var o = _plugin.Service.Settings.Get().ToSyncOptions();
+                    return Task.FromResult<IPluginUIView>(new PreviewDialog(PluginId, _plugin, id, _plugin.Service.CreateEngine().Preview(id, o)));
+                case "Dismiss":
+                    _plugin.Service.CreateEngine().Dismiss(id);
+                    Load();
+                    return Task.FromResult<IPluginUIView>(this);
+            }
+
+            return base.RunCommand(itemId, commandId, data);
+        }
+
+        public override void OnDialogResult(IPluginUIView dialogView, bool completedOk, object data)
+        {
+            Load();
+            RaiseUIViewInfoChanged();
+        }
+    }
+
+    public class PreviewUI : EditableOptionsBase
+    {
+        public override string EditorTitle => "Apply ChapterDB chapters?";
+
+        public override string EditorDescription => "Review the change below. OK applies it; the item's current list is saved first so it can be restored.";
+
+        [DisplayName("What would change")]
+        public GenericItemList Lines { get; set; } = new GenericItemList();
+    }
+
+    internal sealed class PreviewDialog : DialogView
+    {
+        private readonly Plugin _plugin;
+        private readonly long _id;
+
+        public PreviewDialog(string pluginId, Plugin plugin, long id, string preview)
+            : base(pluginId)
+        {
+            _plugin = plugin;
+            _id = id;
+            OKButtonCaption = "Apply";
+            var ui = new PreviewUI();
+            foreach (var line in preview.Split('\n').Where(l => l.Trim().Length > 0))
+            {
+                bool replaces = line.Contains("REPLACES");
+                ui.Lines.Add(new GenericListItem
+                {
+                    PrimaryText = line.Trim(),
+                    IconMode = ItemListIconMode.NoIcons,
+                    Status = replaces ? ItemStatusUi.Warning : ItemStatusUi.None,
+                });
+            }
+
+            ContentData = ui;
+        }
+
+        public override Task OnOkCommand(string providerId, string commandId, string data)
+        {
+            var result = _plugin.Service.CreateEngine().ApplySuggestion(_id, _plugin.Service.Settings.Get().ToSyncOptions());
+            _plugin.Logger.Info("ChapterDB review: item {0}: {1}", _id, result.Message);
+            return Task.CompletedTask;
+        }
+    }
+
+    public class StatusUI : EditableOptionsBase
+    {
+        public override string EditorTitle => "Status & restore";
+
+        public override string EditorDescription => "What the plugin did, your ChapterDB allowance, and a way to undo the plugin's changes.";
+
+        public StatusItem Connection { get; set; } = new StatusItem("API key", string.Empty);
+
+        public StatusItem Allowance { get; set; } = new StatusItem("ChapterDB allowance", "Shown after the first lookup.");
+
+        public StatusItem Paused { get; set; } = new StatusItem("Sync", "Ready");
+
+        public StatusItem LastRun { get; set; } = new StatusItem("Last sync", "Not run yet");
+
+        public LabelItem Totals { get; set; } = new LabelItem(string.Empty);
+
+        public ButtonItem ScanButton { get; set; } = new ButtonItem("Sync now") { Icon = IconNames.sync, Data1 = "ScanNow" };
+
+        public ButtonItem RefreshButton { get; set; } = new ButtonItem("Refresh") { Icon = IconNames.refresh, Data1 = "Refresh" };
+
+        public SpacerItem Spacer1 { get; set; } = new SpacerItem();
+
+        public CaptionItem ChangedCaption { get; set; } = new CaptionItem("Changed by the plugin");
+
+        [DisplayName("Most recent first")]
+        public GenericItemList Changed { get; set; } = new GenericItemList();
+
+        public ButtonItem RestoreAllButton { get; set; } = new ButtonItem("Restore all")
+        {
+            Icon = IconNames.restore,
+            Data1 = "RestoreAll",
+            ConfirmationPrompt = "Put back the chapters every item had before the plugin changed it? Items edited since then are left as they are.",
+        };
+
+        public ButtonItem ForceRestoreAllButton { get; set; } = new ButtonItem("Restore all, including edited items")
+        {
+            Icon = IconNames.warning,
+            Data1 = "ForceRestoreAll",
+            ConfirmationPrompt = "This also undoes later edits to chapters the plugin added (by you, Emby or other plugins). Continue?",
+        };
+
+        public StatusItem RestoreResult { get; set; } = new StatusItem("Restore", "Before uninstalling the plugin, use Restore all if you want its chapters removed.");
+    }
+
+    internal sealed class StatusView : PageView
+    {
+        private const int MaxShown = 200;
+        private readonly Plugin _plugin;
+
+        public StatusView(string pluginId, Plugin plugin)
+            : base(pluginId)
+        {
+            _plugin = plugin;
+            ShowSave = false;
+            ContentData = new StatusUI();
+            Load();
+        }
+
+        private StatusUI UI => (StatusUI)ContentData;
+
+        private void Load()
+        {
+            var ui = UI;
+            var state = _plugin.Service.State.Load();
+            var hint = _plugin.Service.Credentials.Hint();
+            ui.Connection.Status = hint == null ? ItemStatusUi.Warning : ItemStatusUi.Succeeded;
+            ui.Connection.StatusText = hint == null ? "No key saved: add one on the ChapterDB settings page." : "Key ending " + hint + " (" + _plugin.Service.Settings.Get().ServerUrl + ")";
+
+            var usageText = SettingsView.Allowance(state.Usage).Trim();
+            ui.Allowance.StatusText = usageText.Length == 0 ? "Shown after the first lookup." : usageText + " Observed " + When(state.Usage.ObservedAt) + ".";
+            ui.Allowance.Status = state.Usage?.Remaining is long left && state.Usage.Limit is long lim && lim > 0 && left < lim / 10 ? ItemStatusUi.Warning : ItemStatusUi.None;
+
+            if (state.PausedUntil is DateTimeOffset until && until > DateTimeOffset.UtcNow)
+            {
+                ui.Paused.Status = ItemStatusUi.Warning;
+                ui.Paused.StatusText = state.PausedReason;
+            }
+            else
+            {
+                ui.Paused.Status = ItemStatusUi.Succeeded;
+                ui.Paused.StatusText = "Ready. Runs daily and after library scans (Scheduled Tasks > ChapterDB).";
+            }
+
+            var run = state.LastRun;
+            if (run != null)
+            {
+                ui.LastRun.Status = run.StoppedReason != null ? ItemStatusUi.Warning : run.Errors > 0 ? ItemStatusUi.Warning : ItemStatusUi.Succeeded;
+                ui.LastRun.StatusText = When(run.StartedAt) + ": " + run.Considered + " items checked, " + run.Lookups + " lookups (" + run.Requests + " requests), "
+                    + run.Applied + " filled, " + run.Updated + " updated, " + run.Reapplied + " re-applied, " + run.QueuedForReview + " for review, "
+                    + run.NoMatch + " not in ChapterDB yet, " + run.SkippedHasOwnData + " already had their own, " + run.SkippedNotDue + " not due, "
+                    + run.Errors + " errors." + (run.StoppedReason != null ? " Stopped: " + run.StoppedReason : string.Empty);
+            }
+
+            var items = state.Items.Values;
+            ui.Totals.Text = string.Format(CultureInfo.InvariantCulture,
+                "Library: {0} items changed by the plugin, {1} waiting for review, {2} not in ChapterDB yet, {3} with their own chapters, {4} can't be matched (no local file or runtime). Requests sent by this server in total: {5}.",
+                items.Count(i => i.Owned.Count > 0), items.Count(i => i.Status == SyncStatus.Review), items.Count(i => i.Status == SyncStatus.NoMatch),
+                items.Count(i => i.Status == SyncStatus.HasOwnData), items.Count(i => i.Status == SyncStatus.NotIdentifiable), state.LifetimeRequests);
+
+            ui.Changed.Clear();
+            foreach (var r in items.Where(i => i.Owned.Count > 0).OrderByDescending(i => i.AppliedAt).Take(MaxShown))
+            {
+                string id = r.Id.ToString(CultureInfo.InvariantCulture);
+                ui.Changed.Add(new GenericListItem
+                {
+                    PrimaryText = r.DisplayName ?? "Item " + id,
+                    SecondaryText = (r.AppliedAt != null ? When(r.AppliedAt.Value) + " - " : string.Empty) + r.Message,
+                    Icon = IconNames.bookmark,
+                    IconMode = ItemListIconMode.SmallRegular,
+                    Status = ItemStatusUi.Succeeded,
+                    Button1 = new ButtonItem("Restore") { Icon = IconNames.restore, Data1 = "Restore", Data2 = id },
+                });
+            }
+
+            ui.RestoreAllButton.IsEnabled = ui.Changed.Count > 0;
+            ui.ForceRestoreAllButton.IsEnabled = ui.Changed.Count > 0;
+        }
+
+        private static string When(DateTimeOffset t) => t.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+
+        public override Task<IPluginUIView> RunCommand(string itemId, string commandId, string data)
+        {
+            var engine = _plugin.Service.CreateEngine();
+            switch (commandId)
+            {
+                case "Refresh":
+                    break;
+                case "ScanNow":
+                    if (string.IsNullOrEmpty(_plugin.Service.Credentials.GetKey()))
+                    {
+                        UI.Paused.Status = ItemStatusUi.Warning;
+                        UI.Paused.StatusText = "Save an API key on the settings page first.";
+                        return Task.FromResult<IPluginUIView>(this);
+                    }
+
+                    _plugin.AppHost.Resolve<ITaskManager>().QueueIfNotRunning<SyncTask>();
+                    UI.Paused.Status = ItemStatusUi.InProgress;
+                    UI.Paused.StatusText = "Sync started. Press Refresh to see results.";
+                    return Task.FromResult<IPluginUIView>(this);
+                case "Restore":
+                    long.TryParse(data, NumberStyles.Integer, CultureInfo.InvariantCulture, out var id);
+                    Show(engine.Restore(id, force: false));
+                    break;
+                case "RestoreAll":
+                    Show(engine.RestoreAll(force: false));
+                    break;
+                case "ForceRestoreAll":
+                    Show(engine.RestoreAll(force: true));
+                    break;
+                default:
+                    return base.RunCommand(itemId, commandId, data);
+            }
+
+            Load();
+            return Task.FromResult<IPluginUIView>(this);
+        }
+
+        private void Show(SyncEngine.ActionResult r)
+        {
+            UI.RestoreResult.Status = r.Ok ? ItemStatusUi.Succeeded : ItemStatusUi.Warning;
+            UI.RestoreResult.StatusText = r.Message;
+            _plugin.Logger.Info("ChapterDB restore: {0}", r.Message);
+        }
+    }
+}

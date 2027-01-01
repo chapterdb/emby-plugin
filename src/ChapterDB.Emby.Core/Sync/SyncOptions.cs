@@ -1,15 +1,18 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 
 namespace ChapterDB.Emby.Core.Sync
 {
     public enum ApplyMode
     {
         /// <summary>Nothing is written automatically; every match waits in the review list.</summary>
+        [Description("Preview only: nothing changes until I approve it")]
         ReviewEverything = 0,
 
         /// <summary>Default. Exact and confirmed matches fill items that have no chapters or markers of that
         /// kind yet; everything else waits in the review list.</summary>
+        [Description("Fill empty items with exact matches; I review the rest (recommended)")]
         FillEmptyExact = 1,
     }
 

@@ -1,0 +1,343 @@
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Globalization;
+using System.Linq;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+using ChapterDB.Emby.Core.Api;
+using ChapterDB.Emby.Core.Sync;
+using ChapterDB.Emby.Storage;
+using ChapterDB.Emby.Tasks;
+using Emby.Web.GenericEdit;
+using Emby.Web.GenericEdit.Common;
+using Emby.Web.GenericEdit.Elements;
+using Emby.Web.GenericEdit.Validation;
+using MediaBrowser.Model.Attributes;
+using MediaBrowser.Model.Plugins.UI.Views;
+using MediaBrowser.Model.Tasks;
+using ItemStatus = Emby.Web.GenericEdit.Elements.ItemStatus;
+
+namespace ChapterDB.Emby.UI
+{
+    public class SettingsUI : EditableOptionsBase
+    {
+        public override string EditorTitle => "ChapterDB";
+
+        public override string EditorDescription =>
+            "Adds named chapters, intro and credits markers to your movies and episodes from the community database at chapterdb.net.\n"
+            + "Files are recognised by a fingerprint computed on this server. Your media, file names and folder paths never leave it.";
+
+        public CaptionItem ConnectionCaption { get; set; } = new CaptionItem("1. Connect your ChapterDB account");
+
+        [DisplayName("ChapterDB address")]
+        [Description("Leave this as https://chapterdb.net unless you run your own ChapterDB server.")]
+        public string ServerUrl { get; set; } = PluginSettings.DefaultServerUrl;
+
+        [DisplayName("API key")]
+        [Description("Create a key with the 'read' scope at chapterdb.net (Account > API keys), paste it here and press Save. It is stored on this server only and is never shown again. Leave empty to keep the saved key.")]
+        [IsPassword]
+        public string NewApiKey { get; set; }
+
+        public StatusItem KeyStatus { get; set; } = new StatusItem("Saved key", "No key saved yet", ItemStatus.Warning);
+
+        public ButtonItem TestButton { get; set; } = new ButtonItem("Test connection") { Icon = IconNames.wifi, Data1 = "TestConnection" };
+
+        public StatusItem ConnectionStatus { get; set; } = new StatusItem("Connection", "Not tested yet", ItemStatus.None);
+
+        public ButtonItem RemoveKeyButton { get; set; } = new ButtonItem("Remove saved key")
+        {
+            Icon = IconNames.delete,
+            Data1 = "RemoveKey",
+            ConfirmationPrompt = "Remove the saved ChapterDB API key from this server? Syncing stops until you add a key again.",
+        };
+
+        public SpacerItem Spacer1 { get; set; } = new SpacerItem();
+
+        public CaptionItem WhatCaption { get; set; } = new CaptionItem("2. What the plugin adds");
+
+        [DisplayName("When to change your library")]
+        [Description("Recommended: items with no chapters (or no intro/credits markers) get exact matches automatically. Everything else, including any replacement of existing chapters, waits for you in the Review tab.")]
+        public ApplyMode Mode { get; set; } = ApplyMode.FillEmptyExact;
+
+        [DisplayName("Named chapters")]
+        public bool WriteChapters { get; set; } = true;
+
+        [DisplayName("Intro markers (Skip Intro)")]
+        [Description("Added only where Emby has no intro markers yet, so Emby's own intro detection is never overwritten.")]
+        public bool WriteIntroMarkers { get; set; } = true;
+
+        [DisplayName("Credits markers")]
+        [Description("Lets Emby apps offer 'Up next' or skip credits where supported.")]
+        public bool WriteCreditsMarkers { get; set; } = true;
+
+        [DisplayName("Movies")]
+        public bool IncludeMovies { get; set; } = true;
+
+        [DisplayName("TV episodes")]
+        public bool IncludeEpisodes { get; set; } = true;
+
+        [DisplayName("Libraries")]
+        [Description("Leave empty to include all movie and TV libraries.")]
+        [EditMultilSelect]
+        [SelectItemsSource(nameof(LibraryChoices))]
+        public string Libraries { get; set; }
+
+        [Browsable(false)]
+        public IEnumerable<EditorSelectOption> LibraryChoices { get; set; } = new List<EditorSelectOption>();
+
+        [DisplayName("Sync after each library scan")]
+        [Description("New items get chapters shortly after Emby adds them. A daily sync also runs (Scheduled Tasks > ChapterDB).")]
+        public bool RunAfterLibraryScan { get; set; } = true;
+
+        public SpacerItem Spacer2 { get; set; } = new SpacerItem();
+
+        public CaptionItem MatchingCaption { get; set; } = new CaptionItem("3. Matching");
+
+        [DisplayName("Suggest matches from other releases of the same title")]
+        [Description("Uses the runtime to find chapters recorded for a different copy of the same movie or episode. These suggestions are never applied without your review.")]
+        public bool AllowApproximate { get; set; } = true;
+
+        [DisplayName("Include chapter sets awaiting verification")]
+        [Description("Newer community submissions that haven't been confirmed by enough people yet.")]
+        public bool IncludePending { get; set; } = true;
+
+        [DisplayName("Chapter name language")]
+        [Description("A language code such as en, de or ja to use translated chapter names where available, or und for names as submitted.")]
+        public string Language { get; set; } = "und";
+
+        public SpacerItem Spacer3 { get; set; } = new SpacerItem();
+
+        public CaptionItem AdvancedCaption { get; set; } = new CaptionItem("Advanced");
+
+        [DisplayName("Offer ChapterDB chapters for items that already have chapters")]
+        [Description("Costs one lookup per such item. Replacements always wait for your approval in the Review tab, and the previous chapters are kept for restore.")]
+        [IsAdvanced]
+        public bool OfferReplacements { get; set; }
+
+        [DisplayName("Restore the previous chapters when ChapterDB withdraws a set")]
+        [Description("Only for items the plugin changed and nobody edited since.")]
+        [IsAdvanced]
+        public bool RestoreOnRetraction { get; set; } = true;
+
+        [DisplayName("Lookups per run")]
+        [Description("Large libraries are spread over several runs. 0 means no limit.")]
+        [MinValue(0)]
+        [MaxValue(100000)]
+        [IsAdvanced]
+        public int MaxLookupsPerRun { get; set; } = 500;
+
+        [DisplayName("Minimum time between requests (ms)")]
+        [MinValue(100)]
+        [MaxValue(10000)]
+        [IsAdvanced]
+        public int MinRequestIntervalMs { get; set; } = 250;
+
+        [DisplayName("Keep this many requests of your allowance unused")]
+        [Description("Stops a run early so other tools using the same ChapterDB account keep some allowance. 0 uses it all.")]
+        [MinValue(0)]
+        [MaxValue(1000000)]
+        [IsAdvanced]
+        public int AllowanceReserve { get; set; }
+
+        public SpacerItem Spacer4 { get; set; } = new SpacerItem();
+
+        public CaptionItem SyncCaption { get; set; } = new CaptionItem("Sync");
+
+        public ButtonItem ScanButton { get; set; } = new ButtonItem("Sync now") { Icon = IconNames.sync, Data1 = "ScanNow" };
+
+        public StatusItem ScanStatus { get; set; } = new StatusItem("Sync", "Results appear in the Status & restore tab.", ItemStatus.None);
+
+        public LabelItem PrivacyLabel { get; set; } = new LabelItem(
+            "Sent to ChapterDB for each lookup: the file's fingerprint (OpenSubtitles hash), its size and runtime, and the TMDB/TVDB/IMDb/AniList IDs and season/episode numbers Emby has for it. Nothing else. No telemetry. Details: PRIVACY.md in the plugin's repository.");
+
+        protected override void Validate(ValidationContext context)
+        {
+            try
+            {
+                ChapterDbClient.NormalizeBaseUrl(ServerUrl);
+            }
+            catch (ChapterDbException ex)
+            {
+                context.AddValidationError(nameof(ServerUrl), ex.Message);
+            }
+
+            if (!string.IsNullOrWhiteSpace(Language) && !Regex.IsMatch(Language.Trim(), "^[a-zA-Z]{2,8}(-[a-zA-Z0-9]{1,8})*$"))
+            {
+                context.AddValidationError(nameof(Language), "Use a language code such as en, pt-BR or ja-Latn, or und.");
+            }
+
+            if (!string.IsNullOrWhiteSpace(NewApiKey) && (NewApiKey.Trim().Length < 16 || NewApiKey.Trim().Any(char.IsWhiteSpace)))
+            {
+                context.AddValidationError(nameof(NewApiKey), "That doesn't look like a ChapterDB API key. Copy the whole key from chapterdb.net.");
+            }
+        }
+    }
+
+    internal sealed class SettingsView : PageView
+    {
+        private readonly Plugin _plugin;
+
+        public SettingsView(string pluginId, Plugin plugin)
+            : base(pluginId)
+        {
+            _plugin = plugin;
+            var s = plugin.Service.Settings.Get();
+            var ui = new SettingsUI
+            {
+                ServerUrl = s.ServerUrl,
+                Mode = s.Mode,
+                WriteChapters = s.WriteChapters,
+                WriteIntroMarkers = s.WriteIntroMarkers,
+                WriteCreditsMarkers = s.WriteCreditsMarkers,
+                IncludeMovies = s.IncludeMovies,
+                IncludeEpisodes = s.IncludeEpisodes,
+                Libraries = string.Join(",", s.Libraries),
+                RunAfterLibraryScan = s.RunAfterLibraryScan,
+                AllowApproximate = s.AllowApproximate,
+                IncludePending = s.IncludePending,
+                Language = s.Language,
+                OfferReplacements = s.OfferReplacements,
+                RestoreOnRetraction = s.RestoreOnRetraction,
+                MaxLookupsPerRun = s.MaxLookupsPerRun,
+                MinRequestIntervalMs = s.MinRequestIntervalMs,
+                AllowanceReserve = s.AllowanceReserve,
+            };
+            try
+            {
+                ui.LibraryChoices = plugin.Service.Library.LibraryNames().Select(n => new EditorSelectOption { Value = n, Name = n }).ToList();
+            }
+            catch (Exception ex)
+            {
+                plugin.Logger.ErrorException("ChapterDB: couldn't list libraries", ex);
+            }
+
+            ContentData = ui;
+            ShowKeyStatus();
+        }
+
+        private SettingsUI UI => (SettingsUI)ContentData;
+
+        public override Task<IPluginUIView> OnSaveCommand(string itemId, string commandId, string data)
+        {
+            var ui = UI;
+            var s = new PluginSettings
+            {
+                ServerUrl = ChapterDbClient.NormalizeBaseUrl(ui.ServerUrl).ToString().TrimEnd('/'),
+                Mode = ui.Mode,
+                WriteChapters = ui.WriteChapters,
+                WriteIntroMarkers = ui.WriteIntroMarkers,
+                WriteCreditsMarkers = ui.WriteCreditsMarkers,
+                IncludeMovies = ui.IncludeMovies,
+                IncludeEpisodes = ui.IncludeEpisodes,
+                Libraries = SplitList(ui.Libraries),
+                RunAfterLibraryScan = ui.RunAfterLibraryScan,
+                AllowApproximate = ui.AllowApproximate,
+                IncludePending = ui.IncludePending,
+                Language = string.IsNullOrWhiteSpace(ui.Language) ? "und" : ui.Language.Trim(),
+                OfferReplacements = ui.OfferReplacements,
+                RestoreOnRetraction = ui.RestoreOnRetraction,
+                MaxLookupsPerRun = ui.MaxLookupsPerRun,
+                MinRequestIntervalMs = ui.MinRequestIntervalMs,
+                AllowanceReserve = ui.AllowanceReserve,
+            };
+            _plugin.Service.Settings.Save(s);
+            if (!string.IsNullOrWhiteSpace(ui.NewApiKey))
+            {
+                _plugin.Service.Credentials.SetKey(ui.NewApiKey);
+                ui.NewApiKey = null; // never sent back to the browser
+                ui.ConnectionStatus.StatusText = "New key saved. Press Test connection to check it.";
+                ui.ConnectionStatus.Status = ItemStatus.None;
+            }
+
+            ui.ServerUrl = s.ServerUrl;
+            ShowKeyStatus();
+            return Task.FromResult<IPluginUIView>(this);
+        }
+
+        public override Task<IPluginUIView> RunCommand(string itemId, string commandId, string data)
+        {
+            var ui = UI;
+            switch (commandId)
+            {
+                case "TestConnection":
+                    ui.ConnectionStatus.Status = ItemStatus.InProgress;
+                    ui.ConnectionStatus.StatusText = "Checking…";
+                    ui.TestButton.IsEnabled = false;
+                    RunInBackground(TestAsync);
+                    return Task.FromResult<IPluginUIView>(this);
+                case "RemoveKey":
+                    _plugin.Service.Credentials.Clear();
+                    ui.ConnectionStatus.Status = ItemStatus.None;
+                    ui.ConnectionStatus.StatusText = "Key removed.";
+                    ShowKeyStatus();
+                    return Task.FromResult<IPluginUIView>(this);
+                case "ScanNow":
+                    if (string.IsNullOrEmpty(_plugin.Service.Credentials.GetKey()))
+                    {
+                        ui.ScanStatus.Status = ItemStatus.Warning;
+                        ui.ScanStatus.StatusText = "Save an API key first.";
+                        return Task.FromResult<IPluginUIView>(this);
+                    }
+
+                    _plugin.AppHost.Resolve<ITaskManager>().QueueIfNotRunning<SyncTask>();
+                    ui.ScanStatus.Status = ItemStatus.InProgress;
+                    ui.ScanStatus.StatusText = "Sync started. Progress: Scheduled Tasks > ChapterDB. Results: the Status & restore tab.";
+                    return Task.FromResult<IPluginUIView>(this);
+            }
+
+            return base.RunCommand(itemId, commandId, data);
+        }
+
+        private async Task TestAsync()
+        {
+            var ui = UI;
+            try
+            {
+                string key = string.IsNullOrWhiteSpace(ui.NewApiKey) ? _plugin.Service.Credentials.GetKey() : ui.NewApiKey;
+                var client = new ChapterDbClient(TestHttp, ui.ServerUrl, key, _plugin.Service.Version, TimeSpan.Zero);
+                var info = await client.CheckKeyAsync(CancellationToken.None).ConfigureAwait(false);
+                bool canRead = info.Scopes.Contains("read");
+                ui.ConnectionStatus.Status = canRead ? ItemStatus.Succeeded : ItemStatus.Warning;
+                ui.ConnectionStatus.StatusText = "Connected as " + info.Username + " (key \"" + info.KeyName + "\", scopes: " + string.Join(", ", info.Scopes) + ")."
+                    + (canRead ? string.Empty : " This key lacks the 'read' scope the plugin needs: create a key with 'read'.")
+                    + Allowance(client.LastUsage ?? _plugin.Service.State.Load().Usage);
+            }
+            catch (ChapterDbException ex)
+            {
+                ui.ConnectionStatus.Status = ItemStatus.Failed;
+                ui.ConnectionStatus.StatusText = ex.Message;
+            }
+            finally
+            {
+                ui.TestButton.IsEnabled = true;
+            }
+        }
+
+        private static readonly System.Net.Http.HttpClient TestHttp = new System.Net.Http.HttpClient(ChapterDbClient.CreateHandler()) { Timeout = TimeSpan.FromSeconds(15) };
+
+        internal static string Allowance(UsageSnapshot u)
+        {
+            if (u?.Limit == null || u.Remaining == null)
+            {
+                return string.Empty;
+            }
+
+            string window = u.Window == "month" ? "this month" : u.Window == "day" ? "today" : "in this period";
+            return " Allowance: " + u.Remaining.Value.ToString("N0", CultureInfo.InvariantCulture) + " of " + u.Limit.Value.ToString("N0", CultureInfo.InvariantCulture)
+                + " requests left " + window + (u.ResetsAt != null ? " (resets " + u.ResetsAt.Value.ToUniversalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) + " UTC)" : string.Empty) + ".";
+        }
+
+        private void ShowKeyStatus()
+        {
+            var hint = _plugin.Service.Credentials.Hint();
+            UI.KeyStatus.Status = hint == null ? ItemStatus.Warning : ItemStatus.Succeeded;
+            UI.KeyStatus.StatusText = hint == null ? "No key saved yet" : "Key ending " + hint + " is saved on this server";
+            UI.RemoveKeyButton.IsEnabled = hint != null;
+        }
+
+        internal static List<string> SplitList(string value)
+            => (value ?? string.Empty).Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries).Select(x => x.Trim()).Where(x => x.Length > 0).Distinct().ToList();
+    }
+}

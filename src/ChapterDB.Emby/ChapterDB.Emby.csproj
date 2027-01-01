@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <AssemblyName>ChapterDB.Emby</AssemblyName>
+    <RootNamespace>ChapterDB.Emby</RootNamespace>
+    <!-- Emby loads one DLL per plugin; the core sources are compiled in rather than shipped as a second assembly. -->
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <AssemblyVersion>$(Version).0</AssemblyVersion>
+    <FileVersion>$(Version).0</FileVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\ChapterDB.Emby.Core\**\*.cs" Exclude="..\ChapterDB.Emby.Core\obj\**;..\ChapterDB.Emby.Core\bin\**" LinkBase="Core" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Built against the oldest supported server (Emby's advice); referenced only, never redistributed. -->
+    <PackageReference Include="MediaBrowser.Server.Core" Version="4.8.10" PrivateAssets="all" ExcludeAssets="runtime" />
+    <!-- Compile-time only: the server provides System.Memory at runtime. -->
+    <PackageReference Include="System.Memory" Version="4.5.5" PrivateAssets="all" ExcludeAssets="runtime" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Resources\thumb.png" LogicalName="ChapterDB.Emby.thumb.png" />
+  </ItemGroup>
+</Project>
