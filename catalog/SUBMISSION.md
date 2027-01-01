@@ -41,6 +41,36 @@ and the [Development Policy](https://dev.emby.media/doc/plugins/dev/Development-
    settings page opens. Only then update the website and the README ("available in the Emby catalog"), and post the
    announcement.
 
+## Who does what
+
+Only the owner can do these, because they need the owner's accounts or are commitments on ChapterDB's behalf:
+
+- sign in to (or create) the Emby Community forum account that will represent ChapterDB;
+- post the beta thread, and send the developer-ID message below;
+- receive the plugins.emby.tv credentials and keep them (never in this repository);
+- read and accept any developer terms or agreements Emby asks for. An agent must never accept terms or make commercial commitments for the owner.
+
+Everything else (the listing text, images, versions and the DLL) is prepared in this folder.
+
+## Developer-ID message (draft, for ebr)
+
+> **Subject:** Developer ID request: ChapterDB plugin
+>
+> Hi ebr,
+>
+> We'd like to publish our plugin, ChapterDB, in the Emby plugin catalog. It adds named chapters, intro markers and credits markers to movies and episodes from ChapterDB (chapterdb.net), a community chapter database.
+>
+> - Beta thread: **[forum link]**
+> - Source (MIT) and releases: https://github.com/chapterdb/emby-plugin
+> - Plugin GUID: `6f3c5a1e-2b7d-4c3e-9a51-c4d8e0b7f213`, DLL `ChapterDB.Emby.dll`, version 0.2.0.0, .NET Standard 2.0, built against the 4.8.10 SDK (Required Version 4.8.11)
+> - Data source: ChapterDB's public API only, using each user's own API key from their ChapterDB account (free accounts work). No scraping, no bundled third-party code, no telemetry; only a file fingerprint and provider IDs are sent.
+> - It never replaces existing chapters or Emby's intro markers without the user's approval, and every change can be undone.
+>
+> Is there a review step or anything else you need from us before listing?
+>
+> Thanks,
+> **[name]**, ChapterDB
+
 ## Later releases
 
 1. Update `CHANGELOG.md`, bump `<Version>` in `Directory.Build.props`, merge to `main`, tag `vX.Y.Z`.

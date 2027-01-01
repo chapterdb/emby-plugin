@@ -72,6 +72,42 @@ The plugin is free and open source. Lookups use the hosted ChapterDB API, which 
 
 Rough numbers are in [docs/how-it-works.md](docs/how-it-works.md#api-usage).
 
+### How long the first pass takes
+
+Pacing spreads your allowance over the billing period. It doesn't increase it: a month still has exactly your plan's number of lookups, whether they are used in one night or over 30 days. The first pass needs one lookup per file that is missing chapters or markers. Files that already have them cost nothing. New files always go first, so once the first pass is done they are normally found within a few days.
+
+On the **Free plan (500 lookups a month)** the first pass takes roughly:
+
+| Files missing chapters | First pass |
+| --- | --- |
+| up to about 100 | the first night |
+| 500 | about a month |
+| 1,000 | about 2 months |
+| 5,000 | about 10 months |
+| 10,000 | about 20 months |
+| 20,000 | about 40 months |
+
+Re-checks of files ChapterDB doesn't have yet also use lookups, so real times are a little longer. A paid plan with a larger allowance is proportionally faster. **Sync now without daily pacing** only spends the same allowance sooner.
+
+## Known limitations
+
+- **Emby:**
+  - Emby has no marker type for recaps or previews, so those segments are skipped.
+  - Emby's "Replace all metadata" removes chapters; the plugin puts its own back on the next sync.
+  - Whether an app shows Skip Intro depends on the app.
+- **History** keeps the last 10 changes per item. **Restore original** always works, whatever the history holds.
+- **A crash during a chapter write, followed by a change before Emby restarts.** If Emby stops in the split second while the plugin writes an item's chapters, and that item's chapters are then changed before the plugin looks at it again (by you, a metadata refresh or another plugin), the plugin can't tell whether its write was saved. It then assumes it was:
+  - the item shows as updated by ChapterDB;
+  - its backup and history are kept, so **Undo** and **Restore original** still work;
+  - the plugin treats those entries as edited by someone else, so it never changes them without your approval.
+
+  Nothing is lost or overwritten. The only effect is that the item may not get ChapterDB's chapters until you apply them from Review.
+- **Crash between saves.** A crash at the exact moment the state file is saved can replay a few seconds of older records on the next start. Chapters in Emby aren't affected, and at most a lookup or two is repeated.
+- **Platforms.** It was tested on Linux (Docker). Windows, macOS and NAS installs should behave the same but haven't been tested yet; reports are welcome.
+- **State file.** It lives in Emby's data folder and grows with the library: about 0.5 MB per 1,000 items, or 7 MB at 20,000.
+
+More: [Compatibility](docs/compatibility.md) · [Troubleshooting](docs/troubleshooting.md) · [Privacy](PRIVACY.md)
+
 ## Uninstall
 
 Before uninstalling, open **Status & restore** and press **Restore all originals** if you want the plugin's chapters removed: chapters it wrote are ordinary Emby chapters and stay otherwise. Then remove the plugin in **Dashboard → Plugins**. Uninstalling deletes the saved API key; the restore data stays in Emby's data folder (`data/chapterdb`) so a reinstall can still restore.
@@ -87,8 +123,8 @@ The DLL is in `src/ChapterDB.Emby/bin/Release/netstandard2.0/`. An end-to-end te
 
 ## Support and contributing
 
-Bugs and ideas: the issue tracker. Security problems: see [SECURITY.md](SECURITY.md). Contributions: [CONTRIBUTING.md](CONTRIBUTING.md).
+Bugs and ideas: [GitHub issues](https://github.com/chapterdb/emby-plugin/issues/new/choose) (see [Troubleshooting](docs/troubleshooting.md#reporting-a-problem) for what to include). Wrong chapters for a title: report them on chapterdb.net. Security problems: see [SECURITY.md](SECURITY.md). Contributions: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
-MIT, see [LICENSE](LICENSE). Emby is a trademark of Emby LLC; this plugin is not made or endorsed by Emby. The Emby SDK is referenced at build time and is not included in the release.
+MIT, see [LICENSE](LICENSE). Copyright (c) 2026-2027 ChapterDB contributors. Emby is a trademark of Emby LLC; this plugin is not made or endorsed by Emby. The Emby SDK is referenced at build time and is not included in the release.

@@ -35,3 +35,13 @@ For changes to the Emby side, also run the end-to-end tests in [test-env](test-e
 ## Pull requests
 
 Keep them focused, add or update tests, and add a line to `CHANGELOG.md` under *Unreleased*. By contributing you agree your contribution is licensed under the MIT license.
+
+## Releases
+
+Release builds are reproducible: the same commit built with .NET SDK 8.0.426 gives the same `ChapterDB.Emby.dll`, byte for byte, in any folder (`Deterministic` and `PathMap` in `Directory.Build.props`). CI pins that SDK. Each release's `.sha256` files let anyone compare their own build with the published DLL:
+
+```
+git checkout v0.2.0
+dotnet build src/ChapterDB.Emby -c Release
+sha256sum src/ChapterDB.Emby/bin/Release/netstandard2.0/ChapterDB.Emby.dll
+```
