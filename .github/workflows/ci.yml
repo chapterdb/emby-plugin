@@ -23,8 +23,10 @@ jobs:
         id: v
         shell: bash
         run: |
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then v="${GITHUB_REF#refs/tags/v}"; else v="$(grep -oP '(?<=<Version>)[^<]+' Directory.Build.props)-ci.${GITHUB_RUN_NUMBER}"; fi
+          # version: the assembly version (numbers only). label: names the zip; untagged builds get a -ci.N suffix.
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then v="${GITHUB_REF#refs/tags/v}"; l="$v"; else v="$(grep -oP '(?<=<Version>)[^<]+' Directory.Build.props)"; l="$v-ci.${GITHUB_RUN_NUMBER}"; fi
           echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "label=$l" >> "$GITHUB_OUTPUT"
 
       - name: Test
         run: dotnet test tests/ChapterDB.Emby.Core.Tests -c Release --logger "trx;LogFileName=results.trx"
@@ -41,11 +43,11 @@ jobs:
 
       - name: Package
         shell: bash
-        run: tools/package.sh "${{ steps.v.outputs.version }}" src/ChapterDB.Emby/bin/Release/netstandard2.0/ChapterDB.Emby.dll dist
+        run: bash tools/package.sh "${{ steps.v.outputs.label }}" src/ChapterDB.Emby/bin/Release/netstandard2.0/ChapterDB.Emby.dll dist
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: chapterdb-emby-${{ steps.v.outputs.version }}
+          name: chapterdb-emby-${{ steps.v.outputs.label }}
           path: dist/*
 
       - name: Show the checksums
