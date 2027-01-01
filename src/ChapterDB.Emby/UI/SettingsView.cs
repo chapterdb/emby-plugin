@@ -260,15 +260,17 @@ namespace ChapterDB.Emby.UI
         {
             var ui = UI;
             var typedKey = ui.NewApiKey;
-            ui.NewApiKey = null; // the page returned below must never carry a key back to the browser
+            if (commandId == "TestConnection" || commandId == "RemoveKey" || commandId == "ScanNow")
+            {
+                ui.NewApiKey = null; // the page these commands return must never carry a key back to the browser
+            }
+
             switch (commandId)
             {
                 case "TestConnection":
-                    ui.ConnectionStatus.Status = ItemStatus.InProgress;
-                    ui.ConnectionStatus.StatusText = "Checking…";
-                    ui.TestButton.IsEnabled = false;
-                    RunInBackground(() => TestAsync(typedKey));
-                    return Task.FromResult<IPluginUIView>(this);
+                    // Answered in the request itself (at most 15 s): a page update pushed from a background task
+                    // can arrive before Emby has attached the page and then be lost.
+                    return TestAndReturnAsync(typedKey);
                 case "RemoveKey":
                     _plugin.Service.Credentials.Clear();
                     ui.ConnectionStatus.Status = ItemStatus.None;
@@ -292,13 +294,20 @@ namespace ChapterDB.Emby.UI
             return base.RunCommand(itemId, commandId, data);
         }
 
+        private async Task<IPluginUIView> TestAndReturnAsync(string typedKey)
+        {
+            await TestAsync(typedKey).ConfigureAwait(false);
+            return this;
+        }
+
         private async Task TestAsync(string typedKey)
         {
             var ui = UI;
             try
             {
-                bool unsaved = !string.IsNullOrWhiteSpace(typedKey);
-                string key = unsaved ? typedKey.Trim() : _plugin.Service.Credentials.GetKey();
+                string saved = _plugin.Service.Credentials.GetKey();
+                bool unsaved = !string.IsNullOrWhiteSpace(typedKey) && typedKey.Trim() != saved;
+                string key = unsaved ? typedKey.Trim() : saved;
                 var client = new ChapterDbClient(TestHttp, ui.ServerUrl, key, _plugin.Service.Version, TimeSpan.Zero);
                 var info = await client.CheckKeyAsync(CancellationToken.None).ConfigureAwait(false);
                 bool canRead = info.Scopes.Contains("read");
@@ -312,6 +321,12 @@ namespace ChapterDB.Emby.UI
             {
                 ui.ConnectionStatus.Status = ItemStatus.Failed;
                 ui.ConnectionStatus.StatusText = ex.Message;
+            }
+            catch (Exception ex)
+            {
+                _plugin.Logger.ErrorException("ChapterDB connection test failed", ex);
+                ui.ConnectionStatus.Status = ItemStatus.Failed;
+                ui.ConnectionStatus.StatusText = "Couldn't reach ChapterDB: " + ex.Message;
             }
             finally
             {
