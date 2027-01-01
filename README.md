@@ -40,9 +40,9 @@ Full steps: [docs/installation.md](docs/installation.md).
 
 Every setting is explained in [docs/configuration.md](docs/configuration.md).
 
-| Review | Preview | Status & restore |
-| --- | --- | --- |
-| ![Review tab](docs/images/02-review.png) | ![Preview dialog](docs/images/03-preview-dialog.png) | ![Status tab](docs/images/04-status.png) |
+| Review | Preview | Status & restore | History |
+| --- | --- | --- | --- |
+| ![Review tab](docs/images/02-review.png) | ![Preview dialog](docs/images/03-preview-dialog.png) | ![Status tab](docs/images/04-status.png) | ![History dialog](docs/images/05-history-dialog.png) |
 
 ## What works, what doesn't
 

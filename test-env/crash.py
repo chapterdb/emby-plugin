@@ -25,6 +25,9 @@ def check(n, ok, d=""):
     print(("PASS " if ok else "FAIL ") + n + (" - " + str(d) if d else ""), flush=True)
 
 
+BUDGET = {}
+
+
 def load_state():
     main = os.path.join(DATA, "state.json")
     st = json.load(open(main)) if os.path.exists(main) else {"items": []}  # a crash before the first save leaves only the journal
@@ -34,7 +37,10 @@ def load_state():
         for line in open(j):
             try:
                 r = json.loads(line)
-                items[r["id"]] = r
+                if "_budget" in r:
+                    BUDGET.update(r["_budget"])  # lookup counters, journaled before each lookup
+                if "id" in r:
+                    items[r["id"]] = r
             except ValueError:
                 pass
     return items
@@ -74,6 +80,7 @@ lib = {i["Id"]: i for i in e.items()}
 written = [r for r in items.values() if r.get("owned")]
 ok = all(r.get("original") is not None and r.get("history") for r in written)
 check("every write before the crash is recorded with its backup and history", ok, f"{len(written)} written")
+check("every lookup sent before the crash is counted", BUDGET.get("usedToday", 0) >= looked_up, f"{BUDGET.get('usedToday')} counted, {looked_up} sent")
 e.run_task("ChapterDBSync")
 after = load_state()
 ch = {i["Name"]: i.get("Chapters", []) for i in e.items()}
@@ -82,6 +89,6 @@ check("the next run finishes the job", [c["Name"] for c in ch["Synthetic Alpha"]
 dupes = [n for n, c in ch.items() if len({(x["Name"], x["StartPositionTicks"], x.get("MarkerType")) for x in c}) != len(c)]
 check("nothing applied twice", not dupes, dupes)
 lookups = [r for r in mock("/__mock/requests") if r["path"] == "/v1/match"]
-check("at most the lookups since the last save are repeated", len(lookups) <= 7 + looked_up, f"{len(lookups)} lookups in total for 7 items")
+check("lookups answered before the crash aren't repeated", len(lookups) <= 7 + 1, f"{len(lookups)} lookups in total for 7 items (at most the one in flight is repeated)")
 print(f"{sum(o for _, o in res)}/{len(res)} passed")
 sys.exit(0 if all(o for _, o in res) else 1)
