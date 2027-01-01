@@ -45,6 +45,28 @@ public sealed class UpgradeAndUpdateTests : IDisposable
     }
 
     [Fact]
+    public void AnUntrustedNextLinkGivesWayToATrustedOneAndIsNeverWritten()
+    {
+        string body = Body(message: null, next: "{\"name\": \"Supporter\", \"monthly\": 25000, \"url\": \"https://evil.example/buy\"}", url: Checkout);
+        var offer = UpgradeOffers.Parse(body, Server);
+        Assert.Equal(Checkout, offer!.Url);
+        Assert.DoesNotContain("evil.example", offer.Message);
+        var none = UpgradeOffers.Parse(Body(message: null, next: "null", url: "https://evil.example/x").Replace("https://chapterdb.net/account/membership", "https://evil.example/y"), Server);
+        Assert.Null(none); // no plan name and no trusted link: nothing to offer
+    }
+
+    [Fact]
+    public async Task AFetchThatThrowsIsSilentAndCountsAsTheAttempt()
+    {
+        var now = new DateTimeOffset(2027, 1, 10, 3, 0, 0, TimeSpan.Zero);
+        int fetches = 0;
+        var checker = new UpdateChecker(_ => { fetches++; throw new FormatException("synthetic"); }, Path.Combine(_dir, "update.json"), Current, null, () => now);
+        Assert.Null(await checker.GetAsync(TimeSpan.FromHours(1), default));
+        Assert.Null(await checker.GetAsync(TimeSpan.FromHours(1), default));
+        Assert.Equal(1, fetches);
+    }
+
+    [Fact]
     public void ServerMessageIsTextAndCapped()
     {
         var offer = UpgradeOffers.Parse(Body(message: "line\r\n\u001b[31m<b>red</b> " + new string('x', 500)), Server);
@@ -79,7 +101,8 @@ public sealed class UpgradeAndUpdateTests : IDisposable
         Assert.Equal(trusted, UpgradeOffers.IsTrusted(url, Server));
         if (url.StartsWith("http", StringComparison.Ordinal))
         {
-            Assert.Equal(trusted ? url : null, UpgradeOffers.Parse(Body(url: url), Server)?.Url);
+            // An untrusted link gives way to the next trusted one (here plans_url).
+            Assert.Equal(trusted ? url : "https://chapterdb.net/account/membership", UpgradeOffers.Parse(Body(url: url), Server)?.Url);
         }
     }
 
@@ -99,8 +122,10 @@ public sealed class UpgradeAndUpdateTests : IDisposable
         var run = new RunSummary { StoppedReason = "used up", Upgrade = new UpgradeOffer(Expected, Checkout) };
         var back = RunSummary.FromJson(ChapterDB.Emby.Core.Json.JsonText.Parse(ChapterDB.Emby.Core.Json.JsonText.Write(run.ToJson())));
         Assert.Equal(run.Upgrade, back!.Upgrade);
-        var untrusted = RunSummary.FromJson(ChapterDB.Emby.Core.Json.JsonText.Parse("""{"upgrade": {"message": "m", "url": "https://evil.example/"}}"""));
-        Assert.Equal(new UpgradeOffer("m", null), untrusted!.Upgrade);
+        var own = new RunSummary { Upgrade = new UpgradeOffer("m", "http://192.168.1.5:8000/account/membership") }; // the configured server's link
+        Assert.Equal(own.Upgrade, RunSummary.FromJson(ChapterDB.Emby.Core.Json.JsonText.Parse(ChapterDB.Emby.Core.Json.JsonText.Write(own.ToJson())))!.Upgrade);
+        var odd = RunSummary.FromJson(ChapterDB.Emby.Core.Json.JsonText.Parse("""{"upgrade": {"message": "m", "url": "javascript:alert(1)"}}"""));
+        Assert.Equal(new UpgradeOffer("m", null), odd!.Upgrade);
         Assert.Null(RunSummary.FromJson(ChapterDB.Emby.Core.Json.JsonText.Parse("""{"stopped": "x"}"""))!.Upgrade);
     }
 

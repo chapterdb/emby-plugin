@@ -33,8 +33,9 @@ namespace ChapterDB.Emby.Core.Api
         public static UpgradeOffer FromJson(object o)
         {
             string message = UpgradeOffers.Clean(JsonGet.Str(o, "message"));
+            // Checked against the configured server when it was received; saved state is the plugin's own file.
             string url = JsonGet.Str(o, "url");
-            return message.Length == 0 ? null : new UpgradeOffer(message, url != null && UpgradeOffers.IsTrusted(url, null) ? url : null);
+            return message.Length == 0 ? null : new UpgradeOffer(message, UpgradeOffers.IsLinkable(url) ? url : null);
         }
     }
 
@@ -68,15 +69,16 @@ namespace ChapterDB.Emby.Core.Api
             }
 
             var next = JsonGet.Obj(up, "next");
+            // The first link that may be shown: an untrusted one is neither linked nor written into the message.
             string url = new[] { next != null ? JsonGet.Str(next, "url") : null, JsonGet.Str(up, "url"), JsonGet.Str(up, "plans_url") }
-                .FirstOrDefault(IsWebUrl);
+                .FirstOrDefault(u => IsTrusted(u, server));
             string message = Clean(JsonGet.Str(up, "message"));
             if (message.Length == 0)
             {
                 message = Build(up, next, url);
             }
 
-            return message.Length == 0 ? null : new UpgradeOffer(message, url != null && IsTrusted(url, server) ? url : null);
+            return message.Length == 0 ? null : new UpgradeOffer(message, url);
         }
 
         private static string Build(IDictionary<string, object> up, IDictionary<string, object> next, string url)
@@ -155,6 +157,10 @@ namespace ChapterDB.Emby.Core.Api
             return server != null
                 && Uri.Compare(u, server, UriComponents.SchemeAndServer, UriFormat.Unescaped, StringComparison.OrdinalIgnoreCase) == 0;
         }
+
+        /// <summary>An http(s) address without credentials, white space or control characters.</summary>
+        public static bool IsLinkable(string value)
+            => IsWebUrl(value) && Uri.TryCreate(value, UriKind.Absolute, out var u) && string.IsNullOrEmpty(u.UserInfo);
 
         private static bool IsWebUrl(string value)
             => value != null && value.Length <= MaxLength && !value.Any(c => char.IsWhiteSpace(c) || char.IsControl(c))

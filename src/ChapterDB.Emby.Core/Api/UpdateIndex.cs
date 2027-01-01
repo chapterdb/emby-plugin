@@ -268,7 +268,16 @@ namespace ChapterDB.Emby.Core.Api
                 if (state.IsDue(now, maxAge))
                 {
                     state.CheckedAt = now; // also after a failure: at most one attempt per interval
-                    string body = await _fetch(ct).ConfigureAwait(false);
+                    string body;
+                    try
+                    {
+                        body = await _fetch(ct).ConfigureAwait(false);
+                    }
+                    catch (Exception ex) when (!(ex is OperationCanceledException && ct.IsCancellationRequested))
+                    {
+                        body = null; // any failure is silent and still counts as this interval's attempt
+                    }
+
                     if (body != null)
                     {
                         state.Update = UpdateIndex.Parse(body, _current);
