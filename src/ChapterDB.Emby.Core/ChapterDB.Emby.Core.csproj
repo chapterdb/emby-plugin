@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Host-independent logic. No package dependencies, so the Emby plugin can compile
+       these sources straight into its single DLL and never ships a second assembly. -->
+  <PropertyGroup>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <RootNamespace>ChapterDB.Emby.Core</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="ChapterDB.Emby.Core.Tests" />
+  </ItemGroup>
+</Project>

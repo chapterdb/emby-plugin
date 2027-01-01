@@ -1,0 +1,10 @@
+bin/
+obj/
+*.user
+.vs/
+artifacts/
+test-env/data/
+test-env/media/
+test-env/config*/
+*.zip
+TestResults/

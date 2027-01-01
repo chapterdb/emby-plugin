@@ -1,0 +1,404 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using ChapterDB.Emby.Core.Api;
+using ChapterDB.Emby.Core.Json;
+
+namespace ChapterDB.Emby.Core.Sync
+{
+    public enum ItemStatus
+    {
+        New,
+        Applied,
+        Review,
+        NoMatch,
+        HasOwnData,
+        NotIdentifiable,
+        Error,
+        Restored,
+        Dismissed,
+    }
+
+    /// <summary>What the plugin knows and did for one library item. Stored only on the Emby server.</summary>
+    public sealed class ItemRecord
+    {
+        public long Id { get; set; }
+
+        public string DisplayName { get; set; }
+
+        public string Hash { get; set; }
+
+        public long Size { get; set; }
+
+        public long ModifiedTicks { get; set; }
+
+        public DateTimeOffset? LastChecked { get; set; }
+
+        public DateTimeOffset? NextCheck { get; set; }
+
+        public ItemStatus Status { get; set; } = ItemStatus.New;
+
+        public int Misses { get; set; }
+
+        public long ChapterSetId { get; set; }
+
+        public int Revision { get; set; }
+
+        public string Confidence { get; set; }
+
+        public string Message { get; set; }
+
+        public DateTimeOffset? AppliedAt { get; set; }
+
+        /// <summary>Digest per managed group ("chapters", "intro", "credits") of what the plugin wrote.
+        /// If the item's current entries still have that digest, the plugin owns them and may update them.</summary>
+        public Dictionary<string, string> Owned { get; set; } = new Dictionary<string, string>();
+
+        /// <summary>The item's complete list before the plugin's first write. Used for restore.</summary>
+        public List<ChapterEntry> Original { get; set; }
+
+        /// <summary>The answer the plugin last applied, so it can put its entries back without a new lookup
+        /// when an Emby metadata refresh wipes them.</summary>
+        public MatchResult AppliedResult { get; set; }
+
+        /// <summary>A match waiting for the administrator (review list).</summary>
+        public MatchResult Suggestion { get; set; }
+
+        /// <summary>Set id and revision the administrator dismissed, so it isn't offered again.</summary>
+        public string DismissedKey { get; set; }
+
+        public Dictionary<string, object> ToJson()
+        {
+            var m = new Dictionary<string, object>
+            {
+                ["id"] = Id,
+                ["name"] = DisplayName,
+                ["hash"] = Hash,
+                ["size"] = Size,
+                ["mod"] = ModifiedTicks,
+                ["checked"] = Iso(LastChecked),
+                ["next"] = Iso(NextCheck),
+                ["status"] = Status.ToString(),
+                ["misses"] = Misses,
+                ["set"] = ChapterSetId,
+                ["rev"] = Revision,
+                ["conf"] = Confidence,
+                ["msg"] = Message,
+                ["applied"] = Iso(AppliedAt),
+                ["owned"] = Owned.ToDictionary(k => k.Key, k => (object)k.Value),
+                ["dismissed"] = DismissedKey,
+            };
+            if (Original != null)
+            {
+                m["original"] = Original.Select(e => (object)e.ToJson()).ToList();
+            }
+
+            if (Suggestion != null)
+            {
+                m["suggestion"] = Suggestion.ToJson();
+            }
+
+            if (AppliedResult != null)
+            {
+                m["appliedResult"] = AppliedResult.ToJson();
+            }
+
+            return m;
+        }
+
+        public static ItemRecord FromJson(object o)
+        {
+            var r = new ItemRecord
+            {
+                Id = JsonGet.Long(o, "id") ?? 0,
+                DisplayName = JsonGet.Str(o, "name"),
+                Hash = JsonGet.Str(o, "hash"),
+                Size = JsonGet.Long(o, "size") ?? 0,
+                ModifiedTicks = JsonGet.Long(o, "mod") ?? 0,
+                LastChecked = Date(JsonGet.Str(o, "checked")),
+                NextCheck = Date(JsonGet.Str(o, "next")),
+                Misses = (int)(JsonGet.Long(o, "misses") ?? 0),
+                ChapterSetId = JsonGet.Long(o, "set") ?? 0,
+                Revision = (int)(JsonGet.Long(o, "rev") ?? 0),
+                Confidence = JsonGet.Str(o, "conf"),
+                Message = JsonGet.Str(o, "msg"),
+                AppliedAt = Date(JsonGet.Str(o, "applied")),
+                DismissedKey = JsonGet.Str(o, "dismissed"),
+            };
+            if (Enum.TryParse(JsonGet.Str(o, "status"), out ItemStatus status))
+            {
+                r.Status = status;
+            }
+
+            var owned = JsonGet.Obj(o, "owned");
+            if (owned != null)
+            {
+                foreach (var kv in owned)
+                {
+                    if (kv.Value is string s)
+                    {
+                        r.Owned[kv.Key] = s;
+                    }
+                }
+            }
+
+            var original = JsonGet.Arr(o, "original");
+            if (original != null)
+            {
+                r.Original = original.Select(ChapterEntry.FromJson).ToList();
+            }
+
+            var suggestion = JsonGet.Obj(o, "suggestion");
+            if (suggestion != null)
+            {
+                r.Suggestion = MatchResult.FromJson(suggestion);
+            }
+
+            var applied = JsonGet.Obj(o, "appliedResult");
+            if (applied != null)
+            {
+                r.AppliedResult = MatchResult.FromJson(applied);
+            }
+
+            return r;
+        }
+
+        internal static string Iso(DateTimeOffset? d) => d?.ToUniversalTime().ToString("o", CultureInfo.InvariantCulture);
+
+        internal static DateTimeOffset? Date(string s)
+            => DateTimeOffset.TryParse(s, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var d) ? d : (DateTimeOffset?)null;
+    }
+
+    /// <summary>Outcome of one sync run, shown on the plugin page.</summary>
+    public sealed class RunSummary
+    {
+        public DateTimeOffset StartedAt { get; set; }
+
+        public DateTimeOffset? FinishedAt { get; set; }
+
+        public int Considered { get; set; }
+
+        public int Lookups { get; set; }
+
+        public int Requests { get; set; }
+
+        public int Applied { get; set; }
+
+        public int Updated { get; set; }
+
+        public int QueuedForReview { get; set; }
+
+        public int NoMatch { get; set; }
+
+        public int SkippedHasOwnData { get; set; }
+
+        public int SkippedNotDue { get; set; }
+
+        public int SkippedNotIdentifiable { get; set; }
+
+        public int Restored { get; set; }
+
+        public int Reapplied { get; set; }
+
+        public int Errors { get; set; }
+
+        public int Deferred { get; set; }
+
+        /// <summary>Why the run stopped early, in words for the administrator; null when it finished.</summary>
+        public string StoppedReason { get; set; }
+
+        public bool DryRun { get; set; }
+
+        public Dictionary<string, object> ToJson() => new Dictionary<string, object>
+        {
+            ["started"] = ItemRecord.Iso(StartedAt),
+            ["finished"] = ItemRecord.Iso(FinishedAt),
+            ["considered"] = Considered,
+            ["lookups"] = Lookups,
+            ["requests"] = Requests,
+            ["applied"] = Applied,
+            ["updated"] = Updated,
+            ["review"] = QueuedForReview,
+            ["nomatch"] = NoMatch,
+            ["own"] = SkippedHasOwnData,
+            ["notdue"] = SkippedNotDue,
+            ["unidentifiable"] = SkippedNotIdentifiable,
+            ["restored"] = Restored,
+            ["reapplied"] = Reapplied,
+            ["errors"] = Errors,
+            ["deferred"] = Deferred,
+            ["stopped"] = StoppedReason,
+            ["dry"] = DryRun,
+        };
+
+        public static RunSummary FromJson(object o)
+        {
+            if (o == null)
+            {
+                return null;
+            }
+
+            return new RunSummary
+            {
+                StartedAt = ItemRecord.Date(JsonGet.Str(o, "started")) ?? default,
+                FinishedAt = ItemRecord.Date(JsonGet.Str(o, "finished")),
+                Considered = I(o, "considered"),
+                Lookups = I(o, "lookups"),
+                Requests = I(o, "requests"),
+                Applied = I(o, "applied"),
+                Updated = I(o, "updated"),
+                QueuedForReview = I(o, "review"),
+                NoMatch = I(o, "nomatch"),
+                SkippedHasOwnData = I(o, "own"),
+                SkippedNotDue = I(o, "notdue"),
+                SkippedNotIdentifiable = I(o, "unidentifiable"),
+                Restored = I(o, "restored"),
+                Reapplied = I(o, "reapplied"),
+                Errors = I(o, "errors"),
+                Deferred = I(o, "deferred"),
+                StoppedReason = JsonGet.Str(o, "stopped"),
+                DryRun = JsonGet.Bool(o, "dry") ?? false,
+            };
+        }
+
+        private static int I(object o, string k) => (int)(JsonGet.Long(o, k) ?? 0);
+    }
+
+    public sealed class PluginState
+    {
+        public Dictionary<long, ItemRecord> Items { get; } = new Dictionary<long, ItemRecord>();
+
+        public RunSummary LastRun { get; set; }
+
+        public UsageSnapshot Usage { get; set; }
+
+        /// <summary>A run stopped by an exhausted allowance doesn't retry before this.</summary>
+        public DateTimeOffset? PausedUntil { get; set; }
+
+        public string PausedReason { get; set; }
+
+        public int LifetimeRequests { get; set; }
+
+        public string ToJson()
+        {
+            var m = new Dictionary<string, object>
+            {
+                ["version"] = 1,
+                ["lastRun"] = LastRun?.ToJson(),
+                ["pausedUntil"] = ItemRecord.Iso(PausedUntil),
+                ["pausedReason"] = PausedReason,
+                ["lifetimeRequests"] = LifetimeRequests,
+                ["items"] = Items.Values.OrderBy(i => i.Id).Select(i => (object)i.ToJson()).ToList(),
+            };
+            if (Usage != null)
+            {
+                m["usage"] = new Dictionary<string, object>
+                {
+                    ["limit"] = Usage.Limit,
+                    ["remaining"] = Usage.Remaining,
+                    ["resets"] = ItemRecord.Iso(Usage.ResetsAt),
+                    ["window"] = Usage.Window,
+                    ["observed"] = ItemRecord.Iso(Usage.ObservedAt),
+                };
+            }
+
+            return JsonText.Write(m, indent: false);
+        }
+
+        public static PluginState FromJson(string json)
+        {
+            var root = JsonText.Parse(json);
+            var s = new PluginState
+            {
+                LastRun = RunSummary.FromJson(JsonGet.Obj(root, "lastRun")),
+                PausedUntil = ItemRecord.Date(JsonGet.Str(root, "pausedUntil")),
+                PausedReason = JsonGet.Str(root, "pausedReason"),
+                LifetimeRequests = (int)(JsonGet.Long(root, "lifetimeRequests") ?? 0),
+            };
+            foreach (var o in JsonGet.Arr(root, "items") ?? new List<object>())
+            {
+                var r = ItemRecord.FromJson(o);
+                if (r.Id != 0)
+                {
+                    s.Items[r.Id] = r;
+                }
+            }
+
+            var u = JsonGet.Obj(root, "usage");
+            if (u != null)
+            {
+                s.Usage = new UsageSnapshot
+                {
+                    Limit = JsonGet.Long(u, "limit"),
+                    Remaining = JsonGet.Long(u, "remaining"),
+                    ResetsAt = ItemRecord.Date(JsonGet.Str(u, "resets")),
+                    Window = JsonGet.Str(u, "window"),
+                    ObservedAt = ItemRecord.Date(JsonGet.Str(u, "observed")) ?? default,
+                };
+            }
+
+            return s;
+        }
+    }
+
+    /// <summary>Loads and saves <see cref="PluginState"/> atomically (temp file + replace), keeping the previous copy as .bak.</summary>
+    public sealed class StateStore
+    {
+        private readonly string _path;
+        private readonly object _lock = new object();
+
+        public StateStore(string path)
+        {
+            _path = path;
+        }
+
+        public string Path => _path;
+
+        public PluginState Load()
+        {
+            lock (_lock)
+            {
+                foreach (var candidate in new[] { _path, _path + ".bak" })
+                {
+                    try
+                    {
+                        if (File.Exists(candidate))
+                        {
+                            return PluginState.FromJson(File.ReadAllText(candidate));
+                        }
+                    }
+                    catch (Exception ex) when (ex is FormatException || ex is IOException)
+                    {
+                        // fall through to the backup copy
+                    }
+                }
+
+                return new PluginState();
+            }
+        }
+
+        public void Save(PluginState state)
+        {
+            lock (_lock)
+            {
+                var dir = System.IO.Path.GetDirectoryName(_path);
+                if (!string.IsNullOrEmpty(dir))
+                {
+                    Directory.CreateDirectory(dir);
+                }
+
+                var tmp = _path + ".tmp";
+                File.WriteAllText(tmp, state.ToJson());
+                if (File.Exists(_path))
+                {
+                    File.Copy(_path, _path + ".bak", overwrite: true);
+                    File.Delete(_path);
+                }
+
+                File.Move(tmp, _path);
+            }
+        }
+    }
+}
